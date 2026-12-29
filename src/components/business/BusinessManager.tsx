@@ -638,6 +638,9 @@ export default function BusinessManager() {
                             <h4>{project.name}</h4>
                             <span>{project.tasks.length} tasks</span>
                           </div>
+                          <Link className="button button-secondary business-small-button" href={`/workspace/business/projects/${encodeURIComponent(project.id)}/finance`}>
+                            <WalletCards size={14} /> Project finance
+                          </Link>
                           {canManageProjects && (<button
                             className="button button-secondary business-small-button"
                             type="button"

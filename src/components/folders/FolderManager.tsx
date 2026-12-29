@@ -1,11 +1,11 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Folder, FolderOpen, Plus, Pencil, Trash2, FileText,
   LoaderCircle, X, Check, Search,
-  ChevronDown, ArrowUpRight
+  ChevronDown, ArrowUpRight,
 } from "lucide-react";
 
 type FolderNote = {
@@ -15,14 +15,39 @@ type FolderNote = {
   updatedAt: string;
 };
 
+type PaginationMetadata = {
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+};
+
 type FolderData = {
   id: string;
   name: string;
+  noteCount: number;
+  latestUpdatedAt: string | null;
+};
+
+type FolderNotesState = {
   notes: FolderNote[];
+  pagination: PaginationMetadata | null;
+  loading: boolean;
+  error: string;
+};
+
+const EMPTY_FOLDER_NOTES: FolderNotesState = {
+  notes: [],
+  pagination: null,
+  loading: false,
+  error: "",
 };
 
 export default function FolderManager() {
   const [folders, setFolders] = useState<FolderData[]>([]);
+  const [folderNotes, setFolderNotes] = useState<Record<string, FolderNotesState>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -52,9 +77,69 @@ export default function FolderManager() {
     }
   }, []);
 
+  const loadFolderNotes = useCallback(async (folderId: string, page = 1) => {
+    setFolderNotes((current) => ({
+      ...current,
+      [folderId]: {
+        ...(current[folderId] ?? EMPTY_FOLDER_NOTES),
+        loading: true,
+        error: "",
+      },
+    }));
+
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: "20",
+      });
+
+      const response = await fetch(
+        `/api/folders/${encodeURIComponent(folderId)}/notes?${params.toString()}`
+      );
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Unable to load folder notes.");
+      }
+
+      setFolderNotes((current) => ({
+        ...current,
+        [folderId]: {
+          notes: data.notes ?? [],
+          pagination: data.pagination ?? null,
+          loading: false,
+          error: "",
+        },
+      }));
+    } catch (err) {
+      setFolderNotes((current) => ({
+        ...current,
+        [folderId]: {
+          ...(current[folderId] ?? EMPTY_FOLDER_NOTES),
+          loading: false,
+          error: err instanceof Error ? err.message : "Unable to load folder notes.",
+        },
+      }));
+    }
+  }, []);
+
   useEffect(() => {
     void loadFolders();
   }, [loadFolders]);
+
+  function toggleFolder(folderId: string) {
+    if (expanded === folderId) {
+      setExpanded(null);
+      return;
+    }
+
+    setExpanded(folderId);
+
+    const existing = folderNotes[folderId];
+    if (!existing?.pagination && !existing?.loading) {
+      void loadFolderNotes(folderId, 1);
+    }
+  }
 
   function openCreateDialog() {
     setFolderName("");
@@ -131,6 +216,13 @@ export default function FolderManager() {
       }
 
       if (expanded === folder.id) setExpanded(null);
+
+      setFolderNotes((current) => {
+        const next = { ...current };
+        delete next[folder.id];
+        return next;
+      });
+
       await loadFolders();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to delete folder.");
@@ -142,11 +234,13 @@ export default function FolderManager() {
   );
 
   const totalNotes = folders.reduce(
-    (total, folder) => total + folder.notes.length,
+    (total, folder) => total + folder.noteCount,
     0
   );
 
-  function formatDate(value: string) {
+  function formatDate(value: string | null) {
+    if (!value) return "Recently updated";
+
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return "Recently updated";
 
@@ -245,13 +339,8 @@ export default function FolderManager() {
         <div className="folders-grid">
           {visibleFolders.map((folder, index) => {
             const isExpanded = expanded === folder.id;
-            const latestNote = folder.notes
-              .slice()
-              .sort(
-                (a, b) =>
-                  new Date(b.updatedAt).getTime() -
-                  new Date(a.updatedAt).getTime()
-              )[0];
+            const notesState = folderNotes[folder.id] ?? EMPTY_FOLDER_NOTES;
+            const pagination = notesState.pagination;
 
             return (
               <article
@@ -285,30 +374,26 @@ export default function FolderManager() {
 
                 <button
                   className="folder-card-main"
-                  onClick={() =>
-                    setExpanded(isExpanded ? null : folder.id)
-                  }
+                  onClick={() => toggleFolder(folder.id)}
                   aria-expanded={isExpanded}
                 >
                   <span className="folder-card-name">{folder.name}</span>
                   <span className="folder-card-description">
-                    {folder.notes.length === 1
+                    {folder.noteCount === 1
                       ? "1 note"
-                      : `${folder.notes.length} notes`}
+                      : `${folder.noteCount} notes`}
                   </span>
                 </button>
 
                 <div className="folder-card-bottom">
                   <span>
-                    {latestNote
-                      ? `Updated ${formatDate(latestNote.updatedAt)}`
+                    {folder.latestUpdatedAt
+                      ? `Updated ${formatDate(folder.latestUpdatedAt)}`
                       : "No notes yet"}
                   </span>
                   <button
                     className="folder-open-link"
-                    onClick={() =>
-                      setExpanded(isExpanded ? null : folder.id)
-                    }
+                    onClick={() => toggleFolder(folder.id)}
                     aria-label={`${isExpanded ? "Hide" : "View"} notes in ${folder.name}`}
                   >
                     {isExpanded ? <ChevronDown size={17} /> : <ArrowUpRight size={17} />}
@@ -319,30 +404,73 @@ export default function FolderManager() {
                   <div className="folder-card-notes">
                     <div className="folder-card-notes-heading">
                       <span>Notes in this folder</span>
-                      <span>{folder.notes.length}</span>
+                      <span>{folder.noteCount}</span>
                     </div>
 
-                    {folder.notes.length === 0 ? (
+                    {notesState.loading ? (
+                      <div className="folders-loading">
+                        <LoaderCircle className="spin" size={19} />
+                        <span>Loading notes...</span>
+                      </div>
+                    ) : notesState.error ? (
+                      <div className="folders-error" role="alert">
+                        {notesState.error}
+                        <button
+                          className="button button-secondary"
+                          onClick={() => void loadFolderNotes(folder.id, pagination?.page ?? 1)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : notesState.notes.length === 0 ? (
                       <p className="folder-card-no-notes">
-                        No notes in this folder yet. Assign notes from the editor.
+                        No active personal notes in this folder. Assign notes from the editor.
                       </p>
                     ) : (
-                      folder.notes.map((note) => (
-                        <Link
-                          href={`/workspace/notes/${note.id}`}
-                          className="folder-note-link"
-                          key={note.id}
-                        >
-                          <FileText size={16} />
-                          <span>
-                            <strong>{note.title || "Untitled note"}</strong>
-                            <small>
-                              {note.plainText.slice(0, 72) || "No preview available"}
-                            </small>
-                          </span>
-                          <ArrowUpRight size={14} />
-                        </Link>
-                      ))
+                      <>
+                        {notesState.notes.map((note) => (
+                          <Link
+                            href={`/workspace/notes/${note.id}`}
+                            className="folder-note-link"
+                            key={note.id}
+                          >
+                            <FileText size={16} />
+                            <span>
+                              <strong>{note.title || "Untitled note"}</strong>
+                              <small>
+                                {note.plainText.slice(0, 72) || "No preview available"}
+                              </small>
+                            </span>
+                            <ArrowUpRight size={14} />
+                          </Link>
+                        ))}
+
+                        {pagination && pagination.totalPages > 1 && (
+                          <div className="finance-pagination">
+                            <span>
+                              Page {pagination.page} of {pagination.totalPages}
+                              {" · "}
+                              {pagination.totalItems} notes
+                            </span>
+                            <div>
+                              <button
+                                className="button button-secondary"
+                                disabled={!pagination.hasPreviousPage || notesState.loading}
+                                onClick={() => void loadFolderNotes(folder.id, pagination.page - 1)}
+                              >
+                                Previous
+                              </button>
+                              <button
+                                className="button button-secondary"
+                                disabled={!pagination.hasNextPage || notesState.loading}
+                                onClick={() => void loadFolderNotes(folder.id, pagination.page + 1)}
+                              >
+                                Next
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}

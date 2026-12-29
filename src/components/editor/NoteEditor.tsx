@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import type { Extension } from "@tiptap/core";
+import { useLiveblocksExtension } from "@liveblocks/react-tiptap";
+import { useStatus } from "@liveblocks/react";
+import LiveblocksRoom from "@/components/editor/LiveblocksRoom";
 import ShareManager from "@/components/editor/ShareManager";
 import NoteComments from "@/components/editor/NoteComments";
 import {
@@ -15,12 +19,7 @@ import {
   type NoteDraft,
 } from "@/lib/note-drafts";
 import { EditorContent, useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import Underline from "@tiptap/extension-underline";
-import Highlight from "@tiptap/extension-highlight";
-import Placeholder from "@tiptap/extension-placeholder";
-import TaskList from "@tiptap/extension-task-list";
-import TaskItem from "@tiptap/extension-task-item";
+import { getNoteEditorExtensions } from "@/lib/note-editor-extensions";
 import {
   Bold, Italic, Underline as UnderlineIcon, List, ListOrdered,
   Quote, Code, Heading1, Heading2, Undo, Redo, Sparkles,
@@ -66,17 +65,65 @@ type MetadataUpdate = {
   folderId?: string | null;
 };
 
-export default function NoteEditor({
-  initialNote,
-  projectContext,
-}: {
+type NoteEditorInput = {
   initialNote: NoteData;
   projectContext?: {
     projectId: string;
     projectName?: string;
     canManage: boolean;
   };
-}) {
+};
+
+export default function NoteEditor(props: NoteEditorInput) {
+  const [collaborationChecked, setCollaborationChecked] = useState(false);
+  const [collaborationEnabled, setCollaborationEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/liveblocks/status", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => {
+        if (active) setCollaborationEnabled(data.enabled === true);
+      })
+      .catch(() => {
+        if (active) setCollaborationEnabled(false);
+      })
+      .finally(() => {
+        if (active) setCollaborationChecked(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  if (!collaborationChecked) {
+    return <div className="editor-loading" role="status">Preparing note editor...</div>;
+  }
+  if (!collaborationEnabled) return <NoteEditorContent {...props} />;
+
+  const context = props.projectContext ? "project" : "personal";
+  return (
+    <LiveblocksRoom
+      noteId={props.initialNote.id}
+      context={context}
+      projectId={props.projectContext?.projectId}
+    >
+      <CollaborativeNoteEditorContent {...props} />
+    </LiveblocksRoom>
+  );
+}
+
+function CollaborativeNoteEditorContent(props: NoteEditorInput) {
+  const collaborationExtension = useLiveblocksExtension({ initialContent: props.initialNote.content });
+  const status = useStatus();
+  return <NoteEditorContent {...props} collaborationExtension={collaborationExtension} collaborationStatus={String(status)} />;
+}
+
+function NoteEditorContent({
+  initialNote,
+  projectContext,
+  collaborationExtension,
+  collaborationStatus,
+}: NoteEditorInput & { collaborationExtension?: Extension; collaborationStatus?: string }) {
+  const collaborative = Boolean(collaborationExtension);
   const isProjectNote = Boolean(projectContext);
   const canEditContent = projectContext?.canManage ?? true;
   const projectNotesBase = projectContext
@@ -125,16 +172,10 @@ export default function NoteEditor({
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
-      StarterKit,
-      Underline,
-      Highlight,
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Placeholder.configure({
-        placeholder: "Start writing your thoughts... Select text to explore AI actions.",
-      }),
+      ...getNoteEditorExtensions({ collaboration: collaborative }),
+      ...(collaborationExtension ? [collaborationExtension] : []),
     ],
-    content: initialNote.content,
+    ...(collaborative ? {} : { content: initialNote.content }),
     editorProps: {
       attributes: { class: "tiptap" },
     },
@@ -147,7 +188,7 @@ export default function NoteEditor({
         )
       );
     },
-    onUpdate: () => { if (!isRestoringRef.current) setSaveState("Unsaved changes"); },
+    onUpdate: () => { if (!collaborative && !isRestoringRef.current) setSaveState("Unsaved changes"); },
   });
 
   useEffect(() => {
@@ -157,6 +198,12 @@ export default function NoteEditor({
   // Check for an unsaved local draft before allowing normal autosave.
   useEffect(() => {
     if (!editor || draftRecoveryInitializedRef.current) return;
+
+    if (collaborative) {
+      draftRecoveryInitializedRef.current = true;
+      setRecoveryChecked(true);
+      return;
+    }
 
     if (!canEditContent) {
       draftRecoveryInitializedRef.current = true;
@@ -194,11 +241,11 @@ export default function NoteEditor({
     } catch {
       setRecoveryChecked(true);
     }
-  }, [editor, initialNote, canEditContent, draftIdentity]);
+  }, [editor, initialNote, canEditContent, draftIdentity, collaborative]);
 
   // Persist changed content locally while it is waiting to be saved.
   useEffect(() => {
-    if (!editor || !recoveryChecked || !canEditContent) return;
+    if (!editor || !recoveryChecked || !canEditContent || collaborative) return;
 
     const shouldPersist = [
       "Unsaved changes",
@@ -232,7 +279,7 @@ export default function NoteEditor({
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [editor, draftIdentity, recoveryChecked, saveState, title, canEditContent]);
+  }, [editor, draftIdentity, recoveryChecked, saveState, title, canEditContent, collaborative]);
 
   // Load the current user's folders.
   useEffect(() => {
@@ -282,17 +329,19 @@ export default function NoteEditor({
     };
 
     // Preserve the exact snapshot before attempting network persistence.
-    const localDraft = createNoteDraft(
-      draftIdentity,
-      snapshot,
-      latestUpdatedAtRef.current
-    );
+    if (!collaborative) {
+      const localDraft = createNoteDraft(
+        draftIdentity,
+        snapshot,
+        latestUpdatedAtRef.current
+      );
 
-    try {
-      const storage = window.localStorage;
-      writeNoteDraft(storage, localDraft);
-    } catch {
-      // Local recovery is best-effort; never block the server save.
+      try {
+        const storage = window.localStorage;
+        writeNoteDraft(storage, localDraft);
+      } catch {
+        // Local recovery is best-effort; never block the server save.
+      }
     }
 
     let succeeded = false;
@@ -306,10 +355,9 @@ export default function NoteEditor({
           response = await fetch(projectNotesBase, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ...snapshot,
-              expectedUpdatedAt: latestUpdatedAtRef.current,
-            }),
+            body: JSON.stringify(collaborative
+              ? { title: snapshot.title, expectedUpdatedAt: latestUpdatedAtRef.current }
+              : { ...snapshot, expectedUpdatedAt: latestUpdatedAtRef.current }),
           });
         } catch {
           if (retryNumber === 5) break;
@@ -359,24 +407,26 @@ export default function NoteEditor({
         saveAgainRef.current = false;
         setSaveState("Unsaved changes");
       } else if (succeeded) {
-        try {
-          const storage = window.localStorage;
-          removeNoteDraftIfMatches(storage, draftIdentity, snapshot);
-        } catch {
-          // A stale local draft can be resolved during the next recovery check.
+        if (!collaborative) {
+          try {
+            const storage = window.localStorage;
+            removeNoteDraftIfMatches(storage, draftIdentity, snapshot);
+          } catch {
+            // A stale local draft can be resolved during the next recovery check.
+          }
         }
 
         const contentIsUnchanged =
           latestTitleRef.current === snapshot.title &&
-          editor.getText() === snapshot.plainText &&
-          JSON.stringify(editor.getJSON()) === JSON.stringify(snapshot.content);
+          (collaborative || (editor.getText() === snapshot.plainText &&
+          JSON.stringify(editor.getJSON()) === JSON.stringify(snapshot.content)));
 
         setSaveState(contentIsUnchanged ? "Saved" : "Unsaved changes");
       } else {
         setSaveState("Save failed");
       }
     }
-  }, [editor, projectNotesBase, draftIdentity, recoveryChecked, saveState, canEditContent]);
+  }, [editor, projectNotesBase, draftIdentity, recoveryChecked, saveState, canEditContent, collaborative]);
 
   // Autosave after typing stops.
   useEffect(() => {
@@ -670,7 +720,7 @@ export default function NoteEditor({
           <span>{isProjectNote ? (projectContext?.projectName ? `${projectContext.projectName} / PROJECT NOTE` : "PROJECT NOTE") : "MY NOTES / DOCUMENT"}</span>
           <div className="save-indicator">
             <Save size={13} />
-            {saveState}
+            {collaborative ? `Live sync: ${collaborationStatus || "connecting"} · ${saveState}` : saveState}
           </div>
         </div>
 
@@ -884,7 +934,7 @@ export default function NoteEditor({
                       type="button"
                       className="tool-button"
                       onClick={() => void restoreVersion(version)}
-                      disabled={!canEditContent || restoringVersion || saveState !== "Saved"}
+                      disabled={collaborative || !canEditContent || restoringVersion || saveState !== "Saved"}
                     >
                       Restore
                     </button>

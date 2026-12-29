@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import FinanceWorkspaceSelector from "@/components/finance/FinanceWorkspaceSelector";
+import StatementImporter from "@/components/finance/StatementImporter";
 import {
   ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight,
-  Edit3, Plus, RefreshCw, Search, Trash2, Wallet,
+  Edit3, FileUp, Plus, RefreshCw, Search, Trash2, Wallet,
 } from "lucide-react";
 
 type Transaction = {
@@ -19,6 +20,7 @@ type Transaction = {
   account?: { id: string; name: string; type: string } | null;
   category?: { id: string; name: string; color: string; type: string } | null;
   workspace?: { id: string; name: string } | null;
+  project?: { id: string; name: string } | null;
   note?: { id: string; title: string } | null;
   attachmentUrl?: string | null;
 };
@@ -65,6 +67,7 @@ export default function TransactionManager() {
   const [workspaceId, setWorkspaceId] = useState("");
   const [workspaceRole, setWorkspaceRole] = useState<WorkspaceRole | null>(null);
   const [workspaceInitialized, setWorkspaceInitialized] = useState(false);
+  const [showImporter, setShowImporter] = useState(false);
 
   const canManage = !workspaceId ||
     workspaceRole === "OWNER" ||
@@ -179,11 +182,23 @@ export default function TransactionManager() {
           <button className="finance-secondary-button" type="button" onClick={() => setRefreshKey((v) => v + 1)} disabled={loading}>
             <RefreshCw size={16} /> Refresh
           </button>
+          {canManage && <button className="finance-secondary-button" type="button" onClick={() => setShowImporter((value) => !value)}>
+            <FileUp size={16} /> Import statement
+          </button>}
           {canManage && <Link className="finance-primary-button" href={financeHref("/workspace/finance/transactions/new")}>
             <Plus size={16} /> Record transaction
           </Link>}
         </div>
       </div>
+
+      {showImporter && <StatementImporter
+        key={workspaceId || "personal"}
+        workspaceId={workspaceId}
+        accounts={accounts}
+        categories={categories}
+        onClose={() => setShowImporter(false)}
+        onImported={() => setRefreshKey((value) => value + 1)}
+      />}
 
       <div className="finance-toolbar finance-transaction-filters">
         <FinanceWorkspaceSelector
@@ -227,7 +242,7 @@ export default function TransactionManager() {
                 <tbody>
                   {visible.map((item) => (
                     <tr key={item.id}>
-                      <td><div className="finance-transaction-name"><span className={`finance-transaction-icon ${item.type.toLowerCase()}`}>{item.type === "INCOME" ? <ArrowDownRight size={17} /> : <ArrowUpRight size={17} />}</span><div><strong>{item.description}</strong><small>{[item.reference, item.workspace?.name, item.note?.title].filter(Boolean).join(" · ") || "Personal finance"}</small></div></div></td>
+                      <td><div className="finance-transaction-name"><span className={`finance-transaction-icon ${item.type.toLowerCase()}`}>{item.type === "INCOME" ? <ArrowDownRight size={17} /> : <ArrowUpRight size={17} />}</span><div><strong>{item.description}</strong><small>{[item.reference, item.workspace?.name, item.project?.name, item.note?.title].filter(Boolean).join(" · ") || "Personal finance"}</small></div></div></td>
                       <td>{item.category?.name || "Uncategorised"}</td>
                       <td>{item.account?.name || "—"}</td>
                       <td>{formatDate(item.occurredAt)}</td>

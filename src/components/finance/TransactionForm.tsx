@@ -1,8 +1,10 @@
-"use client";
+﻿"use client";
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Save, RefreshCw } from "lucide-react";
+import type { PaginationMetadata } from "@/lib/pagination";
+import TransactionActivity from "@/components/finance/TransactionActivity";
 
 type Account = {
   id: string;
@@ -29,6 +31,8 @@ type Note = {
   title: string;
 };
 
+type Project = { id: string; name: string; workspaceId: string };
+
 type Transaction = {
   id: string;
   type: "INCOME" | "EXPENSE";
@@ -40,7 +44,9 @@ type Transaction = {
   accountId: string | null;
   categoryId: string | null;
   workspaceId: string | null;
+  projectId: string | null;
   noteId: string | null;
+  note?: Note | null;
   attachmentUrl: string | null;
 };
 
@@ -77,6 +83,7 @@ export default function TransactionForm({
   const [accountId, setAccountId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
+  const [projectId, setProjectId] = useState("");
   const [workspaceRole, setWorkspaceRole] = useState<Workspace["role"] | null>(null);
   const [resourceLoading, setResourceLoading] = useState(false);
 
@@ -90,11 +97,17 @@ export default function TransactionForm({
       : path;
   const [noteId, setNoteId] = useState("");
   const [attachmentUrl, setAttachmentUrl] = useState("");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [selectedNote, setSelectedNote] = useState<Note | null>(null);
+  const [noteSearch, setNoteSearch] = useState("");
+  const [notePage, setNotePage] = useState(1);
+  const [notePagination, setNotePagination] = useState<PaginationMetadata | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -112,27 +125,19 @@ export default function TransactionForm({
           window.location.search
         ).get("workspaceId") || "";
 
-        const requests = await Promise.all([
+        const [workspaceResponse, projectResponse, transactionResponse] = await Promise.all([
           fetch("/api/business", { cache: "no-store" }),
-          fetch("/api/notes", { cache: "no-store" }),
+          fetch("/api/business/projects", { cache: "no-store" }),
           transactionId
             ? fetch(`/api/finance/transactions/${transactionId}`, { cache: "no-store" })
             : Promise.resolve(null),
         ]);
 
-        const [workspaceResponse, noteResponse, transactionResponse] = requests;
-
-        const [workspaceData, noteData] = await Promise.all([
-          workspaceResponse.json(),
-          noteResponse.json(),
-        ]);
+        const workspaceData = await workspaceResponse.json();
+        const projectData = await projectResponse.json();
 
         if (!workspaceResponse.ok) {
           throw new Error(workspaceData.error || "Unable to load workspaces.");
-        }
-
-        if (!noteResponse.ok) {
-          throw new Error(noteData.error || "Unable to load notes.");
         }
 
         let item: Transaction | null = null;
@@ -159,8 +164,10 @@ export default function TransactionForm({
         );
 
         setWorkspaces(availableWorkspaces);
-        setNotes(noteData.notes || []);
+        setProjects(projectData.projects || []);
+        setSelectedNote(!selectedWorkspaceId ? item?.note || null : null);
         setWorkspaceId(selectedWorkspaceId);
+        setProjectId(item?.projectId || new URLSearchParams(window.location.search).get("projectId") || "");
         setWorkspaceRole(selectedWorkspace?.role ?? null);
 
         if (item) {
@@ -197,6 +204,63 @@ export default function TransactionForm({
     };
   }, [transactionId]);
 
+  useEffect(() => {
+    if (loading || workspaceId) return;
+
+    let active = true;
+
+    async function loadRelatedNotes() {
+      try {
+        const params = new URLSearchParams({
+          page: String(notePage),
+          pageSize: "20",
+        });
+
+        if (noteSearch.trim()) {
+          params.set("q", noteSearch.trim());
+        }
+
+        const response = await fetch(`/api/notes?${params.toString()}`, {
+          cache: "no-store",
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.error || "Unable to load related notes.");
+        }
+
+        if (!active) return;
+
+        const pageNotes: Note[] = data.notes || [];
+        const visibleNotes =
+          selectedNote &&
+          !pageNotes.some((note) => note.id === selectedNote.id)
+            ? [...pageNotes, selectedNote]
+            : pageNotes;
+
+        setNotes(visibleNotes);
+        setNotePagination(data.pagination || null);
+
+        if (data.pagination?.page && data.pagination.page !== notePage) {
+          setNotePage(data.pagination.page);
+        }
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load related notes."
+          );
+        }
+      }
+    }
+
+    void loadRelatedNotes();
+
+    return () => {
+      active = false;
+    };
+  }, [loading, workspaceId, notePage, noteSearch, selectedNote]);
   useEffect(() => {
     if (loading) return;
 
@@ -333,6 +397,7 @@ export default function TransactionForm({
         categoryId: categoryId || null,
         ...(editing ? {} : { workspaceId: workspaceId || null }),
         noteId: workspaceId ? null : noteId || null,
+        projectId: workspaceId ? projectId || null : null,
         attachmentUrl: normalizedAttachment,
       };
 
@@ -351,6 +416,15 @@ export default function TransactionForm({
 
       if (!response.ok) {
         throw new Error(result.error || "Unable to save transaction.");
+      }
+
+      if (receiptFile) {
+        const transactionKey = result.transaction?.id || transactionId;
+        const formData = new FormData();
+        formData.set("file", receiptFile);
+        const attachmentResponse = await fetch(`/api/finance/transactions/${transactionKey}/attachments`, { method: "POST", body: formData });
+        const attachmentData = await attachmentResponse.json();
+        if (!attachmentResponse.ok) throw new Error(attachmentData.error || "Transaction saved, but the receipt could not be uploaded.");
       }
 
       window.location.assign(financeHref("/workspace/finance/transactions"));
@@ -445,13 +519,13 @@ export default function TransactionForm({
                   setAccountId("");
                 }}
               >
-                <option value="NGN">NGN — Nigerian Naira</option>
-                <option value="USD">USD — US Dollar</option>
-                <option value="GBP">GBP — British Pound</option>
-                <option value="EUR">EUR — Euro</option>
-                <option value="GHS">GHS — Ghanaian Cedi</option>
-                <option value="KES">KES — Kenyan Shilling</option>
-                <option value="ZAR">ZAR — South African Rand</option>
+                <option value="NGN">NGN â€” Nigerian Naira</option>
+                <option value="USD">USD â€” US Dollar</option>
+                <option value="GBP">GBP â€” British Pound</option>
+                <option value="EUR">EUR â€” Euro</option>
+                <option value="GHS">GHS â€” Ghanaian Cedi</option>
+                <option value="KES">KES â€” Kenyan Shilling</option>
+                <option value="ZAR">ZAR â€” South African Rand</option>
               </select>
             </label>
 
@@ -495,7 +569,7 @@ export default function TransactionForm({
                 <option value="">No account selected</option>
                 {matchingAccounts.map((account) => (
                   <option key={account.id} value={account.id}>
-                    {account.name} · {account.currency}
+                    {account.name} Â· {account.currency}
                   </option>
                 ))}
               </select>
@@ -538,6 +612,7 @@ export default function TransactionForm({
                   );
 
                   setWorkspaceId(nextWorkspaceId);
+                  setProjectId("");
                   setWorkspaceRole(selected?.role ?? null);
                   setAccounts([]);
                   setCategories([]);
@@ -545,6 +620,7 @@ export default function TransactionForm({
                   setAccountId("");
                   setCategoryId("");
                   setNoteId("");
+                  setSelectedNote(null);
                 }}
               >
                 <option value="">Personal / no workspace</option>
@@ -562,20 +638,86 @@ export default function TransactionForm({
               )}
             </label>
 
-            {!workspaceId && <label className="finance-form-field">
-              <span>Related note</span>
-              <select
-                value={noteId}
-                onChange={(event) => setNoteId(event.target.value)}
-              >
-                <option value="">No related note</option>
-                {notes.map((note) => (
-                  <option key={note.id} value={note.id}>
-                    {note.title || "Untitled note"}
-                  </option>
-                ))}
-              </select>
-            </label>}
+            {workspaceId && (
+              <label className="finance-form-field">
+                <span>Project (optional)</span>
+                <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                  <option value="">No project</option>
+                  {projects.filter((project) => project.workspaceId === workspaceId).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                </select>
+              </label>
+            )}
+
+            {!workspaceId && (
+              <div className="finance-form-field finance-form-wide">
+                <label htmlFor="finance-related-note-search">
+                  Related note
+                </label>
+                <input
+                  id="finance-related-note-search"
+                  type="search"
+                  value={noteSearch}
+                  onChange={(event) => {
+                    setNoteSearch(event.target.value);
+                    setNotePage(1);
+                  }}
+                  placeholder="Search your notes..."
+                  maxLength={200}
+                />
+
+                <select
+                  value={noteId}
+                  onChange={(event) => {
+                    const nextNoteId = event.target.value;
+                    setNoteId(nextNoteId);
+                    setSelectedNote(
+                      notes.find((note) => note.id === nextNoteId) || null
+                    );
+                  }}
+                >
+                  <option value="">No related note</option>
+                  {notes.map((note) => (
+                    <option key={note.id} value={note.id}>
+                      {note.title || "Untitled note"}
+                    </option>
+                  ))}
+                </select>
+
+                {notePagination && (
+                  <div className="finance-pagination">
+                    <span>
+                      {notePagination.totalItems === 0
+                        ? "No notes found"
+                        : `Page ${notePagination.page} of ${notePagination.totalPages} · ${notePagination.totalItems} notes`}
+                    </span>
+                    <div>
+                      <button
+                        type="button"
+                        disabled={!notePagination.hasPreviousPage}
+                        onClick={() =>
+                          setNotePage((page) => Math.max(1, page - 1))
+                        }
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!notePagination.hasNextPage}
+                        onClick={() => setNotePage((page) => page + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <label className="finance-form-field finance-form-wide">
+              <span>Upload receipt (PDF, JPEG, PNG or WebP; max 5 MB)</span>
+              <input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" disabled={!canManage} onChange={(event) => setReceiptFile(event.target.files?.[0] || null)} />
+              <small>Receipts are stored with this transaction and require finance access to download.</small>
+            </label>
 
             <label className="finance-form-field finance-form-wide">
               <span>Receipt or invoice URL (optional)</span>
@@ -616,6 +758,7 @@ export default function TransactionForm({
           </div>
         </form>
       )}
+      {editing && !loading && transactionId && <TransactionActivity transactionId={transactionId} />}
     </div>
   );
 }

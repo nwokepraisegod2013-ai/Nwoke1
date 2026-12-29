@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -121,13 +121,31 @@ export async function PATCH(req: Request, { params }: Context) {
           data.plainText !== existing.plainText) ||
         (data.content !== undefined &&
           JSON.stringify(data.content) !== JSON.stringify(existing.content));
+      const bodyChanged =
+        (data.plainText !== undefined && data.plainText !== existing.plainText) ||
+        (data.content !== undefined &&
+          JSON.stringify(data.content) !== JSON.stringify(existing.content));
 
-      if (contentChanged && !data.expectedUpdatedAt) {
+      const collaborationRoom = contentChanged
+        ? await tx.noteCollaborationRoom.findUnique({
+          where: { noteId: id },
+          select: { id: true },
+        })
+        : null;
+
+      if (collaborationRoom && bodyChanged) {
+        return { kind: "collaboration_active" as const };
+      }
+
+      const collaborativeTitleOnly = Boolean(collaborationRoom && !bodyChanged);
+
+      if (contentChanged && !data.expectedUpdatedAt && !collaborativeTitleOnly) {
         return { kind: "precondition_required" as const };
       }
 
       if (
         contentChanged &&
+        !collaborativeTitleOnly &&
         data.expectedUpdatedAt &&
         new Date(data.expectedUpdatedAt).getTime() !==
           existing.updatedAt.getTime()
@@ -205,6 +223,16 @@ export async function PATCH(req: Request, { params }: Context) {
       );
     }
 
+    if (result.kind === "collaboration_active") {
+      return NextResponse.json(
+        {
+          error: "This note is being edited collaboratively. Save through the collaboration editor.",
+          code: "COLLABORATION_ACTIVE",
+        },
+        { status: 409 }
+      );
+    }
+
     if (result.kind === "precondition_required") {
       return NextResponse.json(
         { error: "A current note version timestamp is required for content changes." },
@@ -244,9 +272,36 @@ export async function DELETE(_: Request, { params }: Context) {
   const deletedAt = new Date();
 
   const result = await prisma.$transaction(async (tx) => {
-    const updated = await tx.note.updateMany({
+    // Serialize deletion against collaboration initialization and
+    // authorization using the established Note-first lock order.
+    const lockedNotes = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id"
+      FROM "Note"
+      WHERE "id" = ${id}
+      FOR UPDATE
+    `;
+
+    if (lockedNotes.length === 0) {
+      return false;
+    }
+
+    const existing = await tx.note.findFirst({
       where: {
         id,
+        ownerId: user.id,
+        isDeleted: false,
+        projectLinks: { none: {} },
+      },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      return false;
+    }
+
+    const updated = await tx.note.updateMany({
+      where: {
+        id: existing.id,
         ownerId: user.id,
         isDeleted: false,
         projectLinks: { none: {} },
@@ -257,8 +312,8 @@ export async function DELETE(_: Request, { params }: Context) {
       },
     });
 
-    if (updated.count === 0) {
-      return false;
+    if (updated.count !== 1) {
+      throw new Error("Note deletion state changed while locked.");
     }
 
     await tx.noteShare.updateMany({

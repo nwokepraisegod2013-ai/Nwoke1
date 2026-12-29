@@ -33,6 +33,7 @@ export default async function SharedNotePage({
       note: {
         select: {
           title: true,
+          id: true,
           content: true,
           plainText: true,
         },
@@ -62,6 +63,7 @@ export default async function SharedNotePage({
 
       {share.permission === "EDIT" ? (
         <SharedNoteEditor
+          noteId={share.note.id}
           token={token}
           initialNote={{
             title: share.note.title,

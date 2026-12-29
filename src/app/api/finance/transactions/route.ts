@@ -47,6 +47,7 @@ const transactionSchema = z.object({
   accountId: z.string().cuid().nullable().optional(),
   categoryId: z.string().cuid().nullable().optional(),
   workspaceId: z.string().cuid().nullable().optional(),
+  projectId: z.string().cuid().nullable().optional(),
   noteId: z.string().cuid().nullable().optional(),
 });
 
@@ -67,6 +68,7 @@ export async function GET(req: Request) {
     const accountId = url.searchParams.get("accountId");
     const categoryId = url.searchParams.get("categoryId");
     const workspaceId = url.searchParams.get("workspaceId");
+    const projectId = url.searchParams.get("projectId");
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
     const search = (url.searchParams.get("search") || "").trim();
@@ -96,6 +98,9 @@ export async function GET(req: Request) {
 
     if (workspaceId && !z.string().cuid().safeParse(workspaceId).success) {
       return errorResponse("Invalid workspace identifier.");
+    }
+    if (projectId && !z.string().cuid().safeParse(projectId).success) {
+      return errorResponse("Invalid project identifier.");
     }
 
     const scope = await resolveFinanceScope(user.id, workspaceId);
@@ -195,6 +200,7 @@ export async function GET(req: Request) {
       ...(type ? { type: type as FinanceTransactionType } : {}),
       ...(accountId ? { accountId } : {}),
       ...(categoryId ? { categoryId } : {}),
+      ...(projectId ? { projectId } : {}),
       ...(search
         ? {
             OR: [
@@ -240,6 +246,8 @@ export async function GET(req: Request) {
           },
           workspace: { select: { id: true, name: true } },
           note: { select: { id: true, title: true } },
+          project: { select: { id: true, name: true } },
+          attachments: { select: { id: true, fileName: true, contentType: true, size: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 5 },
         },
       }),
       prisma.financeTransaction.count({ where }),
@@ -292,6 +300,16 @@ export async function POST(req: Request) {
             error: "Business transactions cannot currently be linked to personal notes. Workspace-linked notes are not yet supported.",
             status: 400,
           };
+        }
+
+        if (data.projectId) {
+          const project = await tx.businessProject.findFirst({
+            where: { id: data.projectId, workspaceId: scope.workspaceId ?? undefined },
+            select: { id: true },
+          });
+          if (!scope.workspaceId || !project) {
+            return { kind: "error" as const, error: "The selected project is not in this finance workspace.", status: 400 };
+          }
         }
 
         if (data.categoryId) {
@@ -396,6 +414,7 @@ export async function POST(req: Request) {
             accountId: data.accountId || null,
             categoryId: data.categoryId || null,
             workspaceId: scope.workspaceId,
+            projectId: data.projectId || null,
             noteId: data.noteId || null,
           },
           include: {
@@ -405,6 +424,24 @@ export async function POST(req: Request) {
             },
             workspace: { select: { id: true, name: true } },
             note: { select: { id: true, title: true } },
+            project: { select: { id: true, name: true } },
+          },
+        });
+
+        await tx.financeTransactionAudit.create({
+          data: {
+            transactionId: transaction.id,
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            actorId: user.id,
+            action: "CREATED",
+            after: {
+              type: transaction.type,
+              amount: transaction.amount.toFixed(2),
+              currency: transaction.currency,
+              description: transaction.description,
+              projectId: transaction.projectId,
+            },
           },
         });
 

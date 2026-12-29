@@ -1,8 +1,9 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { noteInput } from "@/lib/validation";
+import { buildPaginationMetadata, parsePaginationParams } from "@/lib/pagination";
 
 export async function GET(req: NextRequest) {
   const user = await getAppUser();
@@ -13,35 +14,56 @@ export async function GET(req: NextRequest) {
 
   const query = req.nextUrl.searchParams.get("q")?.trim().slice(0, 120) ?? "";
   const folderId = req.nextUrl.searchParams.get("folderId");
+  const requested = parsePaginationParams(req.nextUrl.searchParams);
 
-  const notes = await prisma.note.findMany({
-    where: {
-      ownerId: user.id,
-      isDeleted: false,
-      isArchived: false,
-      projectLinks: { none: {} },
-      ...(folderId ? { folderId } : {}),
-      ...(query
-        ? {
-            OR: [
-              { title: { contains: query, mode: "insensitive" } },
-              { plainText: { contains: query, mode: "insensitive" } },
-            ],
-          }
-        : {}),
-    },
-    orderBy: { updatedAt: "desc" },
-    take: 100,
-    include: {
-      folder: {
-        select: { id: true, name: true },
+  const where: Prisma.NoteWhereInput = {
+    ownerId: user.id,
+    isDeleted: false,
+    isArchived: false,
+    projectLinks: { none: {} },
+    ...(folderId ? { folderId } : {}),
+    ...(query
+      ? {
+          OR: [
+            { title: { contains: query, mode: "insensitive" } },
+            { plainText: { contains: query, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const result = await prisma.$transaction(async (tx) => {
+    const totalItems = await tx.note.count({ where });
+    const totalPages = Math.ceil(totalItems / requested.pageSize);
+    const page = Math.min(requested.page, Math.max(totalPages, 1));
+
+    const notes = await tx.note.findMany({
+      where,
+      orderBy: [
+        { updatedAt: "desc" },
+        { id: "desc" },
+      ],
+      skip: (page - 1) * requested.pageSize,
+      take: requested.pageSize,
+      include: {
+        folder: {
+          select: { id: true, name: true },
+        },
       },
-    },
+    });
+
+    return {
+      notes,
+      pagination: buildPaginationMetadata(
+        page,
+        requested.pageSize,
+        totalItems
+      ),
+    };
   });
 
-  return NextResponse.json({ notes });
+  return NextResponse.json(result);
 }
-
 export async function POST(req: Request) {
   const user = await getAppUser();
 

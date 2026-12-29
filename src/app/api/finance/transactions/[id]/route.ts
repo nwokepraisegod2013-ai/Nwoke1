@@ -41,6 +41,7 @@ const updateSchema = z.object({
   accountId: z.string().cuid().nullable().optional(),
   categoryId: z.string().cuid().nullable().optional(),
   noteId: z.string().cuid().nullable().optional(),
+  projectId: z.string().cuid().nullable().optional(),
 }).strict();
 
 function errorResponse(message: string, status = 400) {
@@ -97,6 +98,8 @@ export async function GET(_req: Request, { params }: RouteContext) {
         },
         workspace: { select: { id: true, name: true } },
         note: { select: { id: true, title: true } },
+        project: { select: { id: true, name: true } },
+        attachments: { select: { id: true, fileName: true, contentType: true, size: true, createdAt: true }, orderBy: { createdAt: "desc" } },
       },
     });
 
@@ -172,6 +175,8 @@ export async function PATCH(req: Request, { params }: RouteContext) {
           data.categoryId === undefined ? existing.categoryId : data.categoryId;
         const noteId =
           data.noteId === undefined ? existing.noteId : data.noteId;
+        const projectId =
+          data.projectId === undefined ? existing.projectId : data.projectId;
 
         if (scope.workspaceId && noteId) {
           return {
@@ -179,6 +184,16 @@ export async function PATCH(req: Request, { params }: RouteContext) {
             error: "Business transactions cannot be linked to personal notes. Workspace-linked notes are not yet supported.",
             status: 400,
           };
+        }
+
+        if (projectId) {
+          const project = await tx.businessProject.findFirst({
+            where: { id: projectId, workspaceId: scope.workspaceId ?? undefined },
+            select: { id: true },
+          });
+          if (!scope.workspaceId || !project) {
+            return { kind: "error" as const, error: "The selected project is not in this finance workspace.", status: 400 };
+          }
         }
 
         if (categoryId) {
@@ -297,6 +312,7 @@ export async function PATCH(req: Request, { params }: RouteContext) {
               ? { categoryId: data.categoryId }
               : {}),
             ...(data.noteId !== undefined ? { noteId: data.noteId } : {}),
+            ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
           },
           include: {
             account: { select: { id: true, name: true, type: true } },
@@ -305,6 +321,31 @@ export async function PATCH(req: Request, { params }: RouteContext) {
             },
             workspace: { select: { id: true, name: true } },
             note: { select: { id: true, title: true } },
+            project: { select: { id: true, name: true } },
+          },
+        });
+
+        await tx.financeTransactionAudit.create({
+          data: {
+            transactionId: existing.id,
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            actorId: user.id,
+            action: "UPDATED",
+            before: {
+              type: existing.type,
+              amount: existing.amount.toFixed(2),
+              currency: existing.currency,
+              description: existing.description,
+              projectId: existing.projectId,
+            },
+            after: {
+              type: transaction.type,
+              amount: transaction.amount.toFixed(2),
+              currency: transaction.currency,
+              description: transaction.description,
+              projectId: transaction.projectId,
+            },
           },
         });
 
@@ -368,12 +409,29 @@ export async function DELETE(_req: Request, { params }: RouteContext) {
             ownerId: scope.ownerId,
             workspaceId: scope.workspaceId,
           },
-          select: { id: true },
+          select: { id: true, type: true, amount: true, currency: true, description: true, projectId: true },
         });
 
         if (!existing) {
           return { kind: "missing" as const };
         }
+
+        await tx.financeTransactionAudit.create({
+          data: {
+            transactionId: existing.id,
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            actorId: user.id,
+            action: "DELETED",
+            before: {
+              type: existing.type,
+              amount: existing.amount.toFixed(2),
+              currency: existing.currency,
+              description: existing.description,
+              projectId: existing.projectId,
+            },
+          },
+        });
 
         await tx.financeTransaction.delete({
           where: { id: existing.id },

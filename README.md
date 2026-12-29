@@ -1,103 +1,61 @@
-# Nwoke — AI-powered notes and business workspace
+# Nwoke — AI Workspace and Business Management
 
-Nwoke is a Next.js full-stack starter for rich-text notes, Gemini AI assistance, note sharing, workspace analytics and a business hub.
+Nwoke is a Next.js application for personal notes, collaborative business workspaces, and cash-basis finance tracking. It uses Clerk, Prisma with PostgreSQL (including Neon), Gemini, TipTap, and Liveblocks.
 
-## Included in this codebase
+## Current features
 
-- Next.js App Router + TypeScript
-- Clerk authentication
-- PostgreSQL + Prisma data models
-- TipTap rich-text editor
-- Debounced note autosave and version snapshots
-- Gemini AI endpoint (server-side key)
-- Contextual selected-text research using Google Search
-- Shareable read-only note links
-- Workspace activity analytics (polls every 10 seconds)
-- Business workspaces and project/task schema foundation
-- Responsive dark interface
+- **Notes:** rich-text editing, autosave, favorites, folders, archive and trash, version history, share links, comments, and Liveblocks collaboration.
+- **Business Hub:** multiple workspaces, member invitations and roles, projects, tasks, priorities, assignees, milestones, and project-linked notes.
+- **Finance:** personal and business-scoped accounts, categories, income and expense transactions, budgets, project-linked transactions and project performance reports, transaction comments and audit history, receipt uploads, AI-assisted bank statement import (PDF, CSV, TSV) with review and duplicate protection, dashboard, cash-basis P&L and cash-flow reports, CSV export, and print-to-PDF.
+- **Access and data safety:** Clerk authentication, server-side validation, workspace authorization, pagination, decimal money fields, and Prisma migrations.
+
+## Known scope limits
+
+Receipt uploads accept PDF, JPEG, PNG and WebP files up to 5 MB and store them in PostgreSQL with authenticated downloads. This keeps the feature self-contained but uses database storage; a high-volume deployment should move receipt bytes to managed object storage. Finance exports CSV and the reports page uses the browser's Print / Save PDF flow. Project reports show lifetime cash-basis income, expenses, net, task progress and milestone completion, with currencies kept separate. The P&L does not provide accrual accounting or tax advice.
+
+Bank statement imports send the uploaded statement to Gemini for extraction. Nwoke does not retain the source statement; only transactions the user selects are saved, with duplicate protection and transaction audit entries. Transfers between a user's own accounts are identified for review because Finance currently records income and expenses only.
 
 ## Requirements
 
-- Node.js 20.9+
-- PostgreSQL database (Neon is suitable)
+- Node.js 20.9 or newer
+- PostgreSQL / Neon database
 - Clerk application
-- Google Gemini API key
+- Gemini API key
+- Liveblocks account and keys for real-time collaboration
 
-## Setup on Windows PowerShell
+## Local setup (PowerShell)
 
 ```powershell
-# Extract the ZIP, then enter the project directory
 cd C:\path\to\Nwoke
-
-# Install dependencies
 npm install
-
-# Create local environment file
 Copy-Item .env.example .env
-
-# Open .env and enter DATABASE_URL, Clerk keys and GEMINI_API_KEY
 notepad .env
-
-# Generate Prisma client
 npx prisma generate
-
-# Create database tables
-npx prisma migrate dev --name init
-
-# Start development server
+npx prisma migrate deploy
 npm run dev
 ```
 
-Open http://localhost:3000.
+Set `DATABASE_URL`, `DIRECT_URL`, Clerk keys, `GEMINI_API_KEY`, and the Liveblocks values in `.env`. For Neon, use the pooled connection string for `DATABASE_URL` and the direct connection string for `DIRECT_URL`. Keep `.env` private; never commit service credentials.
 
-## Environment configuration
+`AI_REQUESTS_PER_MINUTE` defaults to 10 requests per signed-in user per minute and is enforced through the shared PostgreSQL database, so it applies across app instances.
 
-Set the following values in `.env`:
-
-- `DATABASE_URL`: PostgreSQL connection string
-- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
-- `CLERK_SECRET_KEY`
-- `GEMINI_API_KEY`
-- `GEMINI_MODEL` (defaults to `gemini-2.5-flash`)
-- `NEXT_PUBLIC_APP_URL`
-
-Create Clerk sign-in and sign-up URLs using the paths in `.env.example`.
+`prisma migrate deploy` applies the checked-in migration history. Review and back up an existing production database before applying migrations. Do not use `prisma db push` as a production migration process.
 
 ## Main routes
 
-- `/` — marketing landing page
-- `/sign-in`, `/sign-up` — authentication
-- `/workspace/notes` — notes list
-- `/workspace/notes/new` — create a note
-- `/workspace/analytics` — activity analytics
-- `/workspace/business` — business workspaces
-- `/share/[token]` — public read-only shared note
+- `/workspace/notes` — notes
+- `/workspace/favorites` — favorite notes
+- `/workspace/folders` — folders
+- `/workspace/trash` — deleted notes
+- `/workspace/business` — business workspaces and projects
+- `/workspace/finance` — finance dashboard
+- `/workspace/finance/reports` — reports and print-to-PDF
+- `/share/[token]` — shared note access
 
-## API routes
-
-- `GET/POST /api/notes`
-- `GET/PATCH/DELETE /api/notes/[id]`
-- `POST /api/notes/[id]/share`
-- `POST /api/ai`
-- `GET /api/analytics`
-- `POST /api/business`
-
-## Important implementation notes
-
-1. The Gemini API key is used only in server code. Never expose it with a `NEXT_PUBLIC_` prefix.
-2. The analytics page refreshes every 10 seconds. This is near-real-time polling, not a WebSocket event stream.
-3. The included share flow creates view-only tokens. Add expiry/revocation management before using public links in production.
-4. Business workspace creation and project/task data models are included. Full project/task CRUD, team seats, invoicing, CRM, finance and role-based business permissions remain extensions.
-5. The editor includes core rich-text controls. Advanced tables, image upload, DOCX/PDF export, voice transcription, real-time multi-user editing, and full-text server search are not yet implemented.
-6. Before production, add rate limits, audit logging, CSRF/origin protections where applicable, backup/restore procedures, tests, monitoring, and stricter share-link controls.
-7. The current analytics are account-level product-usage metrics, not financial/business KPI analytics.
-
-## Build verification
-
-Run:
+## Verification
 
 ```powershell
+npm test
+npm run lint
 npm run build
 ```
-
-Configure real service credentials before running migrations or a production build.

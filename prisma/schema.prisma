@@ -77,10 +77,13 @@ model User {
   assignedBusinessTasks      BusinessTask[]                @relation("BusinessTaskAssignee")
   createdProjectNoteLinks    BusinessProjectNote[]         @relation("BusinessProjectNoteAdder")
 
-  financeAccounts     FinanceAccount[]
-  financeCategories   FinanceCategory[]
-  financeTransactions FinanceTransaction[]
-  financeBudgets      FinanceBudget[]
+  financeAccounts            FinanceAccount[]
+  financeCategories          FinanceCategory[]
+  financeTransactions        FinanceTransaction[]
+  financeBudgets             FinanceBudget[]
+  financeTransactionComments FinanceTransactionComment[]
+  financeTransactionAudits   FinanceTransactionAudit[]
+  aiRateLimits               AiRateLimit[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -108,8 +111,9 @@ model Note {
   financeTransactions FinanceTransaction[]
   comments            NoteComment[]
   projectLinks        BusinessProjectNote[]
-  createdAt           DateTime              @default(now())
-  updatedAt           DateTime              @updatedAt
+  collaborationRoom   NoteCollaborationRoom?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
 
   @@index([ownerId, updatedAt])
   @@index([ownerId, isDeleted])
@@ -201,10 +205,11 @@ model BusinessProject {
   workspaceId String
   workspace   BusinessWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  tasks      BusinessTask[]
-  milestones BusinessMilestone[]
-  notes      BusinessProjectNote[]
-  createdAt  DateTime              @default(now())
+  tasks               BusinessTask[]
+  milestones          BusinessMilestone[]
+  notes               BusinessProjectNote[]
+  financeTransactions FinanceTransaction[]
+  createdAt           DateTime              @default(now())
 }
 
 model BusinessProjectNote {
@@ -316,6 +321,7 @@ model FinanceTransaction {
   currency      String                 @default("NGN")
   description   String
   reference     String?
+  importFingerprint String?
   occurredAt    DateTime               @default(now())
   attachmentUrl String?
 
@@ -334,6 +340,12 @@ model FinanceTransaction {
   noteId String?
   note   Note?   @relation(fields: [noteId], references: [id], onDelete: SetNull)
 
+  projectId String?
+  project   BusinessProject? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  comments    FinanceTransactionComment[]
+  attachments FinanceTransactionAttachment[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -342,6 +354,67 @@ model FinanceTransaction {
   @@index([accountId, occurredAt])
   @@index([workspaceId, occurredAt])
   @@index([categoryId, occurredAt])
+  @@index([projectId, occurredAt])
+  @@unique([ownerId, importFingerprint])
+}
+
+model FinanceTransactionComment {
+  id            String             @id @default(cuid())
+  transactionId String
+  transaction   FinanceTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  authorId      String
+  author        User               @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  content       String             @db.VarChar(5000)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([transactionId, createdAt])
+}
+
+model FinanceTransactionAttachment {
+  id            String             @id @default(cuid())
+  transactionId String
+  transaction   FinanceTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  createdById   String
+  fileName      String             @db.VarChar(255)
+  contentType   String             @db.VarChar(100)
+  size          Int
+  data          Bytes
+  createdAt     DateTime           @default(now())
+
+  @@index([transactionId, createdAt])
+}
+
+enum FinanceTransactionAuditAction {
+  CREATED
+  UPDATED
+  DELETED
+}
+
+model FinanceTransactionAudit {
+  id            String                        @id @default(cuid())
+  transactionId String
+  ownerId       String
+  workspaceId   String?
+  actorId       String?
+  actor         User?                         @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action        FinanceTransactionAuditAction
+  before        Json?
+  after         Json?
+  createdAt     DateTime                      @default(now())
+
+  @@index([transactionId, createdAt])
+  @@index([ownerId, workspaceId, createdAt])
+}
+
+model AiRateLimit {
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  windowStart  DateTime
+  requestCount Int      @default(0)
+
+  @@id([userId, windowStart])
+  @@index([windowStart])
 }
 
 model FinanceBudget {
@@ -425,4 +498,43 @@ model NoteComment {
   @@index([noteId, createdAt])
   @@index([authorId, createdAt])
   @@index([parentId])
+}
+
+model NoteCollaborationRoom {
+  id     String @id @default(cuid())
+  noteId String @unique
+  note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  leaseToken                String?
+  leaseExpiresAt            DateTime?
+  initializedAt             DateTime?
+  sourceUpdatedAt           DateTime?
+  lastPersistedLiveblocksAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([leaseExpiresAt])
+}
+
+enum LiveblocksCleanupStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+}
+
+model LiveblocksRoomCleanup {
+  id          String                  @id @default(cuid())
+  roomId      String                  @unique
+  status      LiveblocksCleanupStatus @default(PENDING)
+  attempts    Int                     @default(0)
+  availableAt DateTime                @default(now())
+  lockedAt    DateTime?
+  lastError   String?                 @db.Text
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  completedAt DateTime?
+
+  @@index([status, availableAt])
+  @@index([status, lockedAt])
 }

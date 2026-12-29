@@ -114,6 +114,21 @@ export async function PATCH(request: Request, { params }: Context) {
         (data.plainText !== undefined && data.plainText !== existing.plainText) ||
         (data.content !== undefined &&
           JSON.stringify(data.content) !== JSON.stringify(existing.content));
+      const bodyChanged =
+        (data.plainText !== undefined && data.plainText !== existing.plainText) ||
+        (data.content !== undefined &&
+          JSON.stringify(data.content) !== JSON.stringify(existing.content));
+
+      if (contentChanged) {
+        const collaborationRoom = await tx.noteCollaborationRoom.findUnique({
+          where: { noteId: existing.id },
+          select: { id: true },
+        });
+
+        if (collaborationRoom && bodyChanged) {
+          return { status: "collaboration_active" as const };
+        }
+      }
 
       if (!contentChanged) {
         return {
@@ -173,6 +188,16 @@ export async function PATCH(request: Request, { params }: Context) {
       return NextResponse.json(
         { error: "Share link is unavailable." },
         { status: 404 }
+      );
+    }
+
+    if (result.status === "collaboration_active") {
+      return NextResponse.json(
+        {
+          error: "This shared note is being edited collaboratively. Save through the collaboration editor.",
+          code: "COLLABORATION_ACTIVE",
+        },
+        { status: 409 }
       );
     }
 

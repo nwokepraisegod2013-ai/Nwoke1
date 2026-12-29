@@ -1,11 +1,20 @@
-﻿import Link from "next/link";
+import Link from "next/link";
 import { FileText, Plus, Search, Star } from "lucide-react";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { formatDistanceToNow } from "date-fns";
+import {
+  buildPaginationMetadata,
+  parsePaginationParams,
+} from "@/lib/pagination";
+import { Prisma } from "@prisma/client";
 
 type NotesPageProps = {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    page?: string;
+    pageSize?: string;
+  }>;
 };
 
 export default async function NotesPage({ searchParams }: NotesPageProps) {
@@ -18,34 +27,86 @@ export default async function NotesPage({ searchParams }: NotesPageProps) {
   const params = await searchParams;
   const query = params.q?.trim().slice(0, 120) ?? "";
 
-  const notes = await prisma.note.findMany({
-    where: {
-      ownerId: user.id,
-      isDeleted: false,
-      isArchived: false,
-      projectLinks: { none: {} },
-      ...(query
-        ? {
-            OR: [
-              { title: { contains: query, mode: "insensitive" } },
-              { plainText: { contains: query, mode: "insensitive" } },
-            ],
-          }
-        : {}),
-    },
-    orderBy: { updatedAt: "desc" },
-    take: 100,
-    select: {
-      id: true,
-      title: true,
-      plainText: true,
-      isFavorite: true,
-      updatedAt: true,
-      folder: {
-        select: { name: true },
+  const paginationParams = parsePaginationParams(
+    new URLSearchParams({
+      ...(params.page ? { page: params.page } : {}),
+      ...(params.pageSize ? { pageSize: params.pageSize } : {}),
+    })
+  );
+
+  const where: Prisma.NoteWhereInput = {
+    ownerId: user.id,
+    isDeleted: false,
+    isArchived: false,
+    projectLinks: { none: {} },
+    ...(query
+      ? {
+          OR: [
+            { title: { contains: query, mode: "insensitive" } },
+            { plainText: { contains: query, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+  };
+
+  const result = await prisma.$transaction(async (tx) => {
+    const totalItems = await tx.note.count({ where });
+    const totalPages = Math.ceil(totalItems / paginationParams.pageSize);
+    const page = Math.min(
+      paginationParams.page,
+      Math.max(totalPages, 1)
+    );
+
+    const notes = await tx.note.findMany({
+      where,
+      orderBy: [
+        { updatedAt: "desc" },
+        { id: "desc" },
+      ],
+      skip: (page - 1) * paginationParams.pageSize,
+      take: paginationParams.pageSize,
+      select: {
+        id: true,
+        title: true,
+        plainText: true,
+        isFavorite: true,
+        updatedAt: true,
+        folder: {
+          select: { name: true },
+        },
       },
-    },
+    });
+
+    return {
+      notes,
+      pagination: buildPaginationMetadata(
+        page,
+        paginationParams.pageSize,
+        totalItems
+      ),
+    };
   });
+
+  const { notes, pagination } = result;
+
+  function pageHref(targetPage: number) {
+    const search = new URLSearchParams();
+
+    if (query) search.set("q", query);
+    search.set("page", String(targetPage));
+
+    return `/workspace/notes?${search.toString()}`;
+  }
+
+  const firstItem =
+    pagination.totalItems === 0
+      ? 0
+      : (pagination.page - 1) * pagination.pageSize + 1;
+
+  const lastItem = Math.min(
+    pagination.page * pagination.pageSize,
+    pagination.totalItems
+  );
 
   return (
     <div className="page-wrap">
@@ -78,38 +139,89 @@ export default async function NotesPage({ searchParams }: NotesPageProps) {
       </form>
 
       {notes.length ? (
-        <div className="note-grid">
-          {notes.map((note) => (
-            <Link
-              href={`/workspace/notes/${note.id}`}
-              className="note-card"
-              key={note.id}
-            >
-              <div className="note-card-top">
-                <FileText size={17} />
-                {note.isFavorite && <Star size={15} className="gold" />}
-              </div>
+        <>
+          <div className="note-grid">
+            {notes.map((note) => (
+              <Link
+                href={`/workspace/notes/${note.id}`}
+                className="note-card"
+                key={note.id}
+              >
+                <div className="note-card-top">
+                  <FileText size={17} />
+                  {note.isFavorite && <Star size={15} className="gold" />}
+                </div>
 
-              <h3>{note.title}</h3>
+                <h3>{note.title}</h3>
 
-              <p>
-                {note.plainText.slice(0, 135) ||
-                  "Start writing your ideas..."}
-              </p>
+                <p>
+                  {note.plainText.slice(0, 135) ||
+                    "Start writing your ideas..."}
+                </p>
 
-              {note.folder && (
-                <small>Folder: {note.folder.name}</small>
+                {note.folder && (
+                  <small>Folder: {note.folder.name}</small>
+                )}
+
+                <small>
+                  Edited{" "}
+                  {formatDistanceToNow(note.updatedAt, {
+                    addSuffix: true,
+                  })}
+                </small>
+              </Link>
+            ))}
+          </div>
+
+          <nav
+            className="finance-pagination"
+            aria-label="Notes pagination"
+          >
+            <span>
+              Showing {firstItem}–{lastItem} of {pagination.totalItems} notes
+            </span>
+
+            <div>
+              {pagination.hasPreviousPage ? (
+                <Link
+                  className="button button-secondary"
+                  href={pageHref(pagination.page - 1)}
+                >
+                  Previous
+                </Link>
+              ) : (
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  disabled
+                >
+                  Previous
+                </button>
               )}
 
-              <small>
-                Edited{" "}
-                {formatDistanceToNow(note.updatedAt, {
-                  addSuffix: true,
-                })}
-              </small>
-            </Link>
-          ))}
-        </div>
+              <span>
+                Page {pagination.page} of {pagination.totalPages}
+              </span>
+
+              {pagination.hasNextPage ? (
+                <Link
+                  className="button button-secondary"
+                  href={pageHref(pagination.page + 1)}
+                >
+                  Next
+                </Link>
+              ) : (
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  disabled
+                >
+                  Next
+                </button>
+              )}
+            </div>
+          </nav>
+        </>
       ) : (
         <div className="empty-state">
           <FileText size={32} />

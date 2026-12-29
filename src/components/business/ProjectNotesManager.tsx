@@ -1,6 +1,6 @@
-﻿"use client";
+"use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -8,6 +8,7 @@ import {
   Loader2, FolderKanban
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
+import type { PaginationMetadata } from "@/lib/pagination";
 
 type ProjectNote = {
   id: string;
@@ -39,6 +40,7 @@ type PersonalNote = {
 type ProjectNotesResponse = {
   project: { id: string; name: string };
   notes: ProjectNoteLink[];
+  pagination: PaginationMetadata;
   canManage: boolean;
   role: string;
 };
@@ -51,21 +53,31 @@ export default function ProjectNotesManager() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [projectPage, setProjectPage] = useState(1);
   const [creating, setCreating] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [showAttach, setShowAttach] = useState(false);
   const [personalNotes, setPersonalNotes] = useState<PersonalNote[]>([]);
   const [personalQuery, setPersonalQuery] = useState("");
+  const [personalPage, setPersonalPage] = useState(1);
+  const [personalPagination, setPersonalPagination] =
+    useState<PaginationMetadata | null>(null);
   const [loadingPersonal, setLoadingPersonal] = useState(false);
   const [busyNoteId, setBusyNoteId] = useState("");
 
-  const loadProjectNotes = useCallback(async () => {
+  const loadProjectNotes = useCallback(async (search: string, page: number) => {
     setLoading(true);
     setError("");
 
     try {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: "20",
+      });
+      if (search.trim()) params.set("q", search.trim());
+
       const response = await fetch(
-        `/api/business/projects/${projectId}/notes`,
+        `/api/business/projects/${projectId}/notes?${params.toString()}`,
         { cache: "no-store" }
       );
       const result = await response.json();
@@ -75,6 +87,10 @@ export default function ProjectNotesManager() {
       }
 
       setData(result);
+
+      if (result.pagination?.page && result.pagination.page !== page) {
+        setProjectPage(result.pagination.page);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load project notes.");
     } finally {
@@ -83,14 +99,17 @@ export default function ProjectNotesManager() {
   }, [projectId]);
 
   useEffect(() => {
-    void loadProjectNotes();
-  }, [loadProjectNotes]);
+    void loadProjectNotes(query, projectPage);
+  }, [loadProjectNotes, query, projectPage]);
 
-  const loadPersonalNotes = useCallback(async (search: string) => {
+  const loadPersonalNotes = useCallback(async (search: string, page: number) => {
     setLoadingPersonal(true);
 
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: "20",
+      });
       if (search.trim()) params.set("q", search.trim());
 
       const response = await fetch(`/api/notes?${params.toString()}`, {
@@ -103,6 +122,7 @@ export default function ProjectNotesManager() {
       }
 
       setPersonalNotes(result.notes ?? []);
+      setPersonalPagination(result.pagination ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load personal notes.");
     } finally {
@@ -111,17 +131,8 @@ export default function ProjectNotesManager() {
   }, []);
 
   useEffect(() => {
-    if (showAttach) void loadPersonalNotes(personalQuery);
-  }, [showAttach, personalQuery, loadPersonalNotes]);
-
-  const filteredNotes = useMemo(() => {
-    const search = query.trim().toLowerCase();
-    if (!search) return data?.notes ?? [];
-
-    return (data?.notes ?? []).filter(({ note }) =>
-      `${note.title} ${note.plainText}`.toLowerCase().includes(search)
-    );
-  }, [data, query]);
+    if (showAttach) void loadPersonalNotes(personalQuery, personalPage);
+  }, [showAttach, personalQuery, personalPage, loadPersonalNotes]);
 
   async function createNote(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -177,7 +188,7 @@ export default function ProjectNotesManager() {
 
       setShowAttach(false);
       setPersonalNotes([]);
-      await loadProjectNotes();
+      await loadProjectNotes(query, projectPage);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to attach this note.");
     } finally {
@@ -207,7 +218,7 @@ export default function ProjectNotesManager() {
         throw new Error(result.error || "Unable to unlink this note.");
       }
 
-      await loadProjectNotes();
+      await loadProjectNotes(query, projectPage);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to unlink this note.");
     } finally {
@@ -269,7 +280,7 @@ export default function ProjectNotesManager() {
             <Search size={17} />
             <input
               value={personalQuery}
-              onChange={(event) => setPersonalQuery(event.target.value)}
+              onChange={(event) => { setPersonalQuery(event.target.value); setPersonalPage(1); }}
               placeholder="Search your personal notes..."
               aria-label="Search personal notes to attach"
             />
@@ -300,6 +311,37 @@ export default function ProjectNotesManager() {
           ) : (
             <p className="project-notes-muted">No unlinked personal notes found.</p>
           )}
+
+          {personalPagination && personalPagination.totalItems > 0 && (
+            <div className="finance-pagination">
+              <span>
+                Showing {(personalPagination.page - 1) * personalPagination.pageSize + 1}
+                {"–"}
+                {Math.min(
+                  personalPagination.page * personalPagination.pageSize,
+                  personalPagination.totalItems
+                )}
+                {" of "}
+                {personalPagination.totalItems} personal notes
+              </span>
+              <div>
+                <button
+                  type="button"
+                  disabled={!personalPagination.hasPreviousPage || loadingPersonal}
+                  onClick={() => setPersonalPage((page) => Math.max(1, page - 1))}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={!personalPagination.hasNextPage || loadingPersonal}
+                  onClick={() => setPersonalPage((page) => page + 1)}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -307,7 +349,7 @@ export default function ProjectNotesManager() {
         <Search size={17} />
         <input
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => { setQuery(event.target.value); setProjectPage(1); }}
           placeholder="Search project notes..."
           aria-label="Search project notes"
         />
@@ -317,9 +359,9 @@ export default function ProjectNotesManager() {
         <div className="project-notes-loading">
           <Loader2 size={20} className="spin" /> Loading project notes...
         </div>
-      ) : filteredNotes.length ? (
+      ) : (data?.notes.length ?? 0) > 0 ? (
         <div className="note-grid">
-          {filteredNotes.map(({ note, addedBy }) => (
+          {data?.notes.map(({ note, addedBy }) => (
             <article className="note-card project-note-card" key={note.id}>
               <Link
                 href={`/workspace/business/projects/${projectId}/notes/${note.id}`}
@@ -363,6 +405,37 @@ export default function ProjectNotesManager() {
                 ? "Create a project note or attach one of your existing personal notes."
                 : "Project notes added by your workspace managers will appear here."}
           </p>
+        </div>
+      )}
+
+      {data && data.pagination.totalItems > 0 && (
+        <div className="finance-pagination">
+          <span>
+            Showing {(data.pagination.page - 1) * data.pagination.pageSize + 1}
+            {"–"}
+            {Math.min(
+              data.pagination.page * data.pagination.pageSize,
+              data.pagination.totalItems
+            )}
+            {" of "}
+            {data.pagination.totalItems} project notes
+          </span>
+          <div>
+            <button
+              type="button"
+              disabled={!data.pagination.hasPreviousPage || loading}
+              onClick={() => setProjectPage((page) => Math.max(1, page - 1))}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={!data.pagination.hasNextPage || loading}
+              onClick={() => setProjectPage((page) => page + 1)}
+            >
+              Next
+            </button>
+          </div>
         </div>
       )}
 

@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
@@ -213,13 +213,31 @@ export async function PATCH(request: Request, { params }: Context) {
             data.plainText !== existing.plainText) ||
           (data.content !== undefined &&
             JSON.stringify(data.content) !== JSON.stringify(existing.content));
+        const bodyChanged =
+          (data.plainText !== undefined && data.plainText !== existing.plainText) ||
+          (data.content !== undefined &&
+            JSON.stringify(data.content) !== JSON.stringify(existing.content));
 
-        if (contentChanged && !data.expectedUpdatedAt) {
+        const collaborationRoom = contentChanged
+          ? await tx.noteCollaborationRoom.findUnique({
+            where: { noteId },
+            select: { id: true },
+          })
+          : null;
+
+        if (collaborationRoom && bodyChanged) {
+          return { status: "collaboration_active" as const };
+        }
+
+        const collaborativeTitleOnly = Boolean(collaborationRoom && !bodyChanged);
+
+        if (contentChanged && !data.expectedUpdatedAt && !collaborativeTitleOnly) {
           return { status: "precondition_required" as const };
         }
 
         if (
           contentChanged &&
+          !collaborativeTitleOnly &&
           data.expectedUpdatedAt &&
           new Date(data.expectedUpdatedAt).getTime() !==
             existing.updatedAt.getTime()
@@ -285,6 +303,16 @@ export async function PATCH(request: Request, { params }: Context) {
       return NextResponse.json(
         { error: "Project note not found." },
         { status: 404 }
+      );
+    }
+
+    if (result.value.status === "collaboration_active") {
+      return NextResponse.json(
+        {
+          error: "This project note is being edited collaboratively. Save through the collaboration editor.",
+          code: "COLLABORATION_ACTIVE",
+        },
+        { status: 409 }
       );
     }
 

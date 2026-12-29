@@ -8,6 +8,7 @@ import {
   LoaderCircle,
   AlertTriangle,
 } from "lucide-react";
+import type { PaginationMetadata } from "@/lib/pagination";
 
 type TrashNote = {
   id: string;
@@ -21,18 +22,23 @@ type TrashNote = {
 
 export default function TrashManager() {
   const [notes, setNotes] = useState<TrashNote[]>([]);
+  const [pagination, setPagination] = useState<PaginationMetadata | null>(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [emptying, setEmptying] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  const loadTrash = useCallback(async () => {
+  const loadTrash = useCallback(async (requestedPage: number) => {
     setLoading(true);
     setError("");
 
     try {
-      const response = await fetch("/api/trash", { cache: "no-store" });
+      const response = await fetch(
+        `/api/trash?page=${requestedPage}&pageSize=20`,
+        { cache: "no-store" }
+      );
       const data = await response.json();
 
       if (!response.ok) {
@@ -40,6 +46,11 @@ export default function TrashManager() {
       }
 
       setNotes(data.notes ?? []);
+      setPagination(data.pagination ?? null);
+
+      if (data.pagination?.page && data.pagination.page !== requestedPage) {
+        setPage(data.pagination.page);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load Trash.");
     } finally {
@@ -48,8 +59,8 @@ export default function TrashManager() {
   }, []);
 
   useEffect(() => {
-    void loadTrash();
-  }, [loadTrash]);
+    void loadTrash(page);
+  }, [loadTrash, page]);
 
   async function restoreNote(note: TrashNote) {
     setBusyId(note.id);
@@ -66,7 +77,7 @@ export default function TrashManager() {
         throw new Error(data.error || "Unable to restore note.");
       }
 
-      setNotes((current) => current.filter((item) => item.id !== note.id));
+      await loadTrash(page);
       setMessage(`"${note.title}" was restored successfully.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to restore note.");
@@ -96,7 +107,7 @@ export default function TrashManager() {
         throw new Error(data.error || "Unable to permanently delete note.");
       }
 
-      setNotes((current) => current.filter((item) => item.id !== note.id));
+      await loadTrash(page);
       setMessage(`"${note.title}" was permanently deleted.`);
     } catch (err) {
       setError(
@@ -108,10 +119,12 @@ export default function TrashManager() {
   }
 
   async function emptyTrash() {
-    if (notes.length === 0) return;
+    const totalItems = pagination?.totalItems ?? 0;
+
+    if (totalItems === 0) return;
 
     const confirmed = window.confirm(
-      `Permanently delete all ${notes.length} notes in Trash? This cannot be undone.`
+      `Permanently delete all ${totalItems} notes in Trash? This cannot be undone.`
     );
 
     if (!confirmed) return;
@@ -130,7 +143,8 @@ export default function TrashManager() {
         throw new Error(data.error || "Unable to empty Trash.");
       }
 
-      setNotes([]);
+      setPage(1);
+      await loadTrash(1);
       setMessage(`${data.deletedCount} notes permanently deleted.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to empty Trash.");
@@ -146,6 +160,12 @@ export default function TrashManager() {
     }).format(new Date(value));
   }
 
+  const totalItems = pagination?.totalItems ?? 0;
+  const pageSize = pagination?.pageSize ?? 20;
+  const currentPage = pagination?.page ?? page;
+  const firstItem = totalItems === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const lastItem = Math.min(currentPage * pageSize, totalItems);
+
   return (
     <div className="page-wrap">
       <header className="page-header">
@@ -155,13 +175,18 @@ export default function TrashManager() {
           <p className="muted">
             Restore notes or permanently remove the ones you no longer need.
           </p>
+          {pagination && totalItems > 0 && (
+            <p className="muted">
+              Showing {firstItem}–{lastItem} of {totalItems} deleted notes
+            </p>
+          )}
         </div>
 
         <button
           className="button danger-button"
           type="button"
           onClick={() => void emptyTrash()}
-          disabled={notes.length === 0 || emptying || loading}
+          disabled={totalItems === 0 || emptying || loading}
         >
           {emptying ? (
             <LoaderCircle className="spin" size={16} />
@@ -197,54 +222,91 @@ export default function TrashManager() {
           <p>Notes you delete will appear here. You can restore them later.</p>
         </div>
       ) : (
-        <div className="trash-list">
-          {notes.map((note) => {
-            const busy = busyId === note.id || emptying;
+        <>
+          <div className="trash-list">
+            {notes.map((note) => {
+              const busy = busyId === note.id || emptying;
 
-            return (
-              <article className="trash-item" key={note.id}>
-                <div className="trash-item-icon">
-                  <FileText size={21} />
-                </div>
-
-                <div className="trash-item-content">
-                  <h3>{note.title || "Untitled note"}</h3>
-                  <p>{note.plainText.slice(0, 180) || "No text preview available."}</p>
-                  <div className="trash-item-meta">
-                    <span>Deleted: {formatDate(note.updatedAt)}</span>
-                    {note.folder && <span>Folder: {note.folder.name}</span>}
+              return (
+                <article className="trash-item" key={note.id}>
+                  <div className="trash-item-icon">
+                    <FileText size={21} />
                   </div>
-                </div>
 
-                <div className="trash-item-actions">
-                  <button
-                    className="button secondary-button"
-                    type="button"
-                    onClick={() => void restoreNote(note)}
-                    disabled={busy}
-                  >
-                    {busy ? (
-                      <LoaderCircle className="spin" size={15} />
-                    ) : (
-                      <RotateCcw size={15} />
-                    )}
-                    Restore
-                  </button>
+                  <div className="trash-item-content">
+                    <h3>{note.title || "Untitled note"}</h3>
+                    <p>
+                      {note.plainText.slice(0, 180) ||
+                        "No text preview available."}
+                    </p>
+                    <div className="trash-item-meta">
+                      <span>Deleted: {formatDate(note.updatedAt)}</span>
+                      {note.folder && <span>Folder: {note.folder.name}</span>}
+                    </div>
+                  </div>
 
-                  <button
-                    className="button danger-button"
-                    type="button"
-                    onClick={() => void permanentlyDelete(note)}
-                    disabled={busy}
-                  >
-                    <Trash2 size={15} />
-                    Delete forever
-                  </button>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  <div className="trash-item-actions">
+                    <button
+                      className="button secondary-button"
+                      type="button"
+                      onClick={() => void restoreNote(note)}
+                      disabled={busy}
+                    >
+                      {busy ? (
+                        <LoaderCircle className="spin" size={15} />
+                      ) : (
+                        <RotateCcw size={15} />
+                      )}
+                      Restore
+                    </button>
+
+                    <button
+                      className="button danger-button"
+                      type="button"
+                      onClick={() => void permanentlyDelete(note)}
+                      disabled={busy}
+                    >
+                      <Trash2 size={15} />
+                      Delete forever
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {pagination && pagination.totalPages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-5">
+              <p className="text-sm text-slate-500">
+                Page {pagination.page} of {pagination.totalPages}
+              </p>
+
+              <div className="flex items-center gap-2">
+                <button
+                  className="button secondary-button"
+                  type="button"
+                  onClick={() => setPage((current) => Math.max(1, current - 1))}
+                  disabled={!pagination.hasPreviousPage || loading || emptying}
+                >
+                  Previous
+                </button>
+
+                <button
+                  className="button secondary-button"
+                  type="button"
+                  onClick={() =>
+                    setPage((current) =>
+                      Math.min(pagination.totalPages, current + 1)
+                    )
+                  }
+                  disabled={!pagination.hasNextPage || loading || emptying}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

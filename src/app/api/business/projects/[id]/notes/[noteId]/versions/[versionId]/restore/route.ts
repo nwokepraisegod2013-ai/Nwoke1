@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
@@ -107,6 +107,15 @@ export async function POST(request: Request, { params }: Context) {
           return { status: "note_not_found" as const };
         }
 
+        const collaborationRoom = await tx.noteCollaborationRoom.findUnique({
+          where: { noteId },
+          select: { id: true },
+        });
+
+        if (collaborationRoom) {
+          return { status: "collaboration_active" as const };
+        }
+
         if (
           new Date(parsed.data.expectedUpdatedAt).getTime() !==
           current.updatedAt.getTime()
@@ -176,6 +185,13 @@ export async function POST(request: Request, { params }: Context) {
       return NextResponse.json(
         { error: "You do not have permission to restore project note versions." },
         { status: 403 }
+      );
+    }
+
+    if (result.value.status === "collaboration_active") {
+      return NextResponse.json(
+        { error: "This note is being edited collaboratively. Restore is temporarily unavailable." },
+        { status: 409 }
       );
     }
 

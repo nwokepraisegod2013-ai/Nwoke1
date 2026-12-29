@@ -1,13 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useLiveblocksExtension } from "@liveblocks/react-tiptap";
+import { useStatus } from "@liveblocks/react";
+import type { Extension } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import Underline from "@tiptap/extension-underline";
-import Highlight from "@tiptap/extension-highlight";
-import Placeholder from "@tiptap/extension-placeholder";
-import TaskList from "@tiptap/extension-task-list";
-import TaskItem from "@tiptap/extension-task-item";
+import { getNoteEditorExtensions } from "@/lib/note-editor-extensions";
+import LiveblocksRoom from "@/components/editor/LiveblocksRoom";
 import {
   Bold,
   Heading1,
@@ -31,12 +30,50 @@ type SharedNoteData = {
 };
 
 export default function SharedNoteEditor({
+  noteId,
   token,
   initialNote,
 }: {
+  noteId: string;
   token: string;
   initialNote: SharedNoteData;
 }) {
+  const [collaborationChecked, setCollaborationChecked] = useState(false);
+  const [collaborationEnabled, setCollaborationEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/liveblocks/status", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => { if (active) setCollaborationEnabled(data.enabled === true); })
+      .catch(() => { if (active) setCollaborationEnabled(false); })
+      .finally(() => { if (active) setCollaborationChecked(true); });
+    return () => { active = false; };
+  }, []);
+
+  if (!collaborationChecked) return <div className="shared-document-card">Preparing shared editor...</div>;
+  if (!collaborationEnabled) return <SharedNoteEditorContent token={token} initialNote={initialNote} />;
+  return <LiveblocksRoom noteId={noteId} context="share" shareToken={token}><CollaborativeSharedNoteEditorContent token={token} initialNote={initialNote} /></LiveblocksRoom>;
+}
+
+function CollaborativeSharedNoteEditorContent({ token, initialNote }: { token: string; initialNote: SharedNoteData }) {
+  const collaborationExtension = useLiveblocksExtension({ initialContent: initialNote.content });
+  const status = useStatus();
+  return <SharedNoteEditorContent token={token} initialNote={initialNote} collaborationExtension={collaborationExtension} collaborationStatus={String(status)} />;
+}
+
+function SharedNoteEditorContent({
+  token,
+  initialNote,
+  collaborationExtension,
+  collaborationStatus,
+}: {
+  token: string;
+  initialNote: SharedNoteData;
+  collaborationExtension?: Extension;
+  collaborationStatus?: string;
+}) {
+  const collaborative = Boolean(collaborationExtension);
   const [title, setTitle] = useState(initialNote.title);
   const [saveState, setSaveState] = useState("All changes saved");
   const [revision, setRevision] = useState(0);
@@ -46,23 +83,15 @@ export default function SharedNoteEditor({
 
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [
-      StarterKit,
-      Underline,
-      Highlight,
-      TaskList,
-      TaskItem.configure({ nested: true }),
-      Placeholder.configure({
-        placeholder: "Start writing...",
-      }),
-    ],
-    content: initialNote.content,
+    extensions: [...getNoteEditorExtensions({ collaboration: collaborative }), ...(collaborationExtension ? [collaborationExtension] : [])],
+    ...(collaborative ? {} : { content: initialNote.content }),
     editorProps: {
       attributes: {
         class: "tiptap shared-editor-content",
       },
     },
     onUpdate: () => {
+      if (collaborative) return;
       dirtyRef.current = true;
       revisionRef.current += 1;
       setRevision(revisionRef.current);
@@ -95,11 +124,13 @@ export default function SharedNoteEditor({
           const response = await fetch(`/api/share/${token}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              title: titleToSave.trim() || "Untitled note",
-              content: contentToSave,
-              plainText: plainTextToSave,
-            }),
+            body: JSON.stringify(collaborative
+              ? { title: titleToSave.trim() || "Untitled note" }
+              : {
+                  title: titleToSave.trim() || "Untitled note",
+                  content: contentToSave,
+                  plainText: plainTextToSave,
+                }),
           });
 
           const data = await response.json().catch(() => ({}));
@@ -131,7 +162,7 @@ export default function SharedNoteEditor({
     }, 850);
 
     return () => window.clearTimeout(timeout);
-  }, [editor, revision, title, token]);
+  }, [editor, revision, title, token, collaborative]);
 
   const toolbar = [
     {
@@ -185,7 +216,9 @@ export default function SharedNoteEditor({
         </div>
 
         <div className="shared-save-state" role="status" aria-live="polite">
-          {saveState === "Saving..." ? (
+          {collaborative ? (
+            <span>Live sync: {collaborationStatus || "connecting"} · {saveState}</span>
+          ) : saveState === "Saving..." ? (
             <LoaderCircle className="spin" size={14} />
           ) : (
             <Save size={14} />

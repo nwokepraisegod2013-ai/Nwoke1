@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
@@ -8,6 +8,10 @@ import {
   withBusinessWorkspaceLock,
 } from "@/lib/business-access";
 import { buildProjectNoteAccess } from "@/lib/project-notes-access";
+import {
+  buildPaginationMetadata,
+  parsePaginationParams,
+} from "@/lib/pagination";
 
 const createSchema = z.object({
   title: z.string().trim().min(1).max(180).optional(),
@@ -26,7 +30,7 @@ const postSchema = z.union([attachSchema, createSchema]);
 
 type Context = { params: Promise<{ id: string }> };
 
-export async function GET(_: Request, { params }: Context) {
+export async function GET(request: Request, { params }: Context) {
   try {
     const user = await getAppUser();
 
@@ -35,6 +39,9 @@ export async function GET(_: Request, { params }: Context) {
     }
 
     const { id } = await params;
+    const url = new URL(request.url);
+    const pagination = parsePaginationParams(url.searchParams);
+    const search = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
 
     const existing = await prisma.businessProject.findFirst({
       where: { id },
@@ -68,35 +75,65 @@ export async function GET(_: Request, { params }: Context) {
           return { status: "not_found" as const };
         }
 
-        const links = await tx.businessProjectNote.findMany({
-          where: {
-            projectId: project.id,
-            note: { isDeleted: false },
+        const where: Prisma.BusinessProjectNoteWhereInput = {
+          projectId: project.id,
+          note: {
+            isDeleted: false,
+            ...(search
+              ? {
+                  OR: [
+                    { title: { contains: search, mode: "insensitive" } },
+                    { plainText: { contains: search, mode: "insensitive" } },
+                  ],
+                }
+              : {}),
           },
-          orderBy: { createdAt: "desc" },
-          include: {
-            note: {
-              select: {
-                id: true,
-                title: true,
-                plainText: true,
-                updatedAt: true,
-                createdAt: true,
-                isFavorite: true,
-                isArchived: true,
-                ownerId: true,
+        };
+
+        const totalItems = await tx.businessProjectNote.count({ where });
+        const totalPages = Math.ceil(totalItems / pagination.pageSize);
+        const page = Math.min(
+          pagination.page,
+          Math.max(totalPages, 1)
+        );
+        const skip = (page - 1) * pagination.pageSize;
+
+        const [links, verifiedTotal] = await Promise.all([
+          tx.businessProjectNote.findMany({
+            where,
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            skip,
+            take: pagination.pageSize,
+            include: {
+              note: {
+                select: {
+                  id: true,
+                  title: true,
+                  plainText: true,
+                  updatedAt: true,
+                  createdAt: true,
+                  isFavorite: true,
+                  isArchived: true,
+                  ownerId: true,
+                },
+              },
+              addedBy: {
+                select: { id: true, name: true, imageUrl: true },
               },
             },
-            addedBy: {
-              select: { id: true, name: true, imageUrl: true },
-            },
-          },
-        });
+          }),
+          Promise.resolve(totalItems),
+        ]);
 
         return {
           status: "success" as const,
           project,
           notes: links,
+          pagination: buildPaginationMetadata(
+            page,
+            pagination.pageSize,
+            verifiedTotal
+          ),
           canManage: access.canManage,
           role: access.role,
         };
@@ -116,7 +153,6 @@ export async function GET(_: Request, { params }: Context) {
     );
   }
 }
-
 export async function POST(request: Request, { params }: Context) {
   try {
     const user = await getAppUser();

@@ -1,34 +1,69 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
+import { getNoteRoomId } from "@/lib/liveblocks-room";
+import {
+  buildPaginationMetadata,
+  parsePaginationParams,
+} from "@/lib/pagination";
 
-export async function GET() {
+export async function GET(request: Request) {
   const user = await getAppUser();
 
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const notes = await prisma.note.findMany({
-    where: {
-      ownerId: user.id,
-      isDeleted: true,
-    },
-    select: {
-      id: true,
-      title: true,
-      plainText: true,
-      updatedAt: true,
-      createdAt: true,
-      isFavorite: true,
-      folder: {
-        select: { name: true },
+  const searchParams = new URL(request.url).searchParams;
+  const requested = parsePaginationParams(searchParams);
+
+  const result = await prisma.$transaction(async (tx) => {
+    const totalItems = await tx.note.count({
+      where: {
+        ownerId: user.id,
+        isDeleted: true,
       },
-    },
-    orderBy: { updatedAt: "desc" },
+    });
+
+    const totalPages = Math.ceil(totalItems / requested.pageSize);
+    const page = Math.min(requested.page, Math.max(1, totalPages));
+    const skip = (page - 1) * requested.pageSize;
+
+    const notes = await tx.note.findMany({
+      where: {
+        ownerId: user.id,
+        isDeleted: true,
+      },
+      select: {
+        id: true,
+        title: true,
+        plainText: true,
+        updatedAt: true,
+        createdAt: true,
+        isFavorite: true,
+        folder: {
+          select: { name: true },
+        },
+      },
+      orderBy: [
+        { updatedAt: "desc" },
+        { id: "desc" },
+      ],
+      skip,
+      take: requested.pageSize,
+    });
+
+    return {
+      notes,
+      pagination: buildPaginationMetadata(
+        page,
+        requested.pageSize,
+        totalItems
+      ),
+    };
   });
 
-  return NextResponse.json({ notes });
+  return NextResponse.json(result);
 }
 
 export async function DELETE() {
@@ -39,7 +74,7 @@ export async function DELETE() {
   }
 
   const deletedCount = await prisma.$transaction(async (tx) => {
-    // Lock trashed notes in a stable order before deleting them.
+    // Lock trashed notes in a stable order before inspecting their rooms.
     const lockedNotes = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id"
       FROM "Note"
@@ -53,9 +88,30 @@ export async function DELETE() {
       return 0;
     }
 
+    const noteIds = lockedNotes.map((note) => note.id);
+
+    // Capture room IDs before deleting Notes and cascading their room records.
+    const collaborationRooms = await tx.noteCollaborationRoom.findMany({
+      where: {
+        noteId: { in: noteIds },
+      },
+      select: {
+        noteId: true,
+      },
+    });
+
+    if (collaborationRooms.length > 0) {
+      await tx.liveblocksRoomCleanup.createMany({
+        data: collaborationRooms.map((room) => ({
+          roomId: getNoteRoomId(room.noteId),
+        })),
+        skipDuplicates: true,
+      });
+    }
+
     const result = await tx.note.deleteMany({
       where: {
-        id: { in: lockedNotes.map((note) => note.id) },
+        id: { in: noteIds },
         ownerId: user.id,
         isDeleted: true,
       },

@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -47,6 +47,13 @@ export async function POST(
     });
 
     if (!current) return null;
+
+    const collaborationRoom = await tx.noteCollaborationRoom.findUnique({
+      where: { noteId: id },
+      select: { id: true },
+    });
+
+    if (collaborationRoom) return "collaboration_active" as const;
 
     const version = await tx.noteVersion.findFirst({
       where: {
@@ -97,6 +104,13 @@ export async function POST(
 
     return updated;
   });
+
+  if (restored === "collaboration_active") {
+    return NextResponse.json(
+      { error: "This note is being edited collaboratively. Restore is temporarily unavailable." },
+      { status: 409 }
+    );
+  }
 
   if (restored === null) {
     return NextResponse.json({ error: "Note not found" }, { status: 404 });
