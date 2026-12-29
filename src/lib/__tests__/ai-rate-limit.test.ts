@@ -22,6 +22,12 @@ describe("AI request limit", () => {
     const result = await consumeAiRequest("user-1");
     expect(result.allowed).toBe(true);
     expect(result.limit).toBe(10);
+    expect(prisma.aiRateLimit.deleteMany).toHaveBeenCalledWith({
+      where: {
+        userId: "user-1",
+        windowStart: { lt: expect.any(Date) },
+      },
+    });
   });
 
   it("rejects requests above the per-user limit", async () => {

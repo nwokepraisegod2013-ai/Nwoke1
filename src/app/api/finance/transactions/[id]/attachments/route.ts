@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { deletePrivateAsset, isCloudinaryConfigured, putPrivateAsset } from "@/lib/cloudinary-storage";
 
+export const runtime = "nodejs";
 const MAX_SIZE = 5 * 1024 * 1024;
 const TYPES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
 type Context = { params: Promise<{ id: string }> };
@@ -44,9 +47,47 @@ export async function POST(request: Request, { params }: Context) {
     : bytes.subarray(0, 4).toString() === "RIFF" && bytes.subarray(8, 12).toString() === "WEBP";
   if (!valid) return NextResponse.json({ error: "The file contents do not match its type." }, { status: 400 });
   const safeName = file.name.replace(/[\\/\r\n\0]/g, "_").slice(0, 255) || "receipt";
-  const attachment = await prisma.financeTransactionAttachment.create({
-    data: { transactionId: id, createdById: user.id, fileName: safeName, contentType: file.type, size: bytes.length, data: bytes },
-    select: { id: true, fileName: true, contentType: true, size: true, createdAt: true },
-  });
-  return NextResponse.json({ attachment }, { status: 201 });
+  if (!isCloudinaryConfigured()) {
+    const attachment = await prisma.financeTransactionAttachment.create({
+      data: {
+        transactionId: id,
+        createdById: user.id,
+        fileName: safeName,
+        contentType: file.type,
+        size: bytes.length,
+        data: bytes,
+      },
+      select: { id: true, fileName: true, contentType: true, size: true, createdAt: true },
+    });
+    return NextResponse.json({ attachment }, { status: 201 });
+  }
+
+  const extension = file.type === "application/pdf" ? "pdf"
+    : file.type === "image/jpeg" ? "jpg"
+    : file.type === "image/png" ? "png"
+    : "webp";
+  const storageKey = `finance/receipts/${id}/${randomUUID()}.${extension}`;
+  try {
+    await putPrivateAsset({
+      publicId: storageKey,
+      body: bytes,
+      contentType: file.type,
+      fileName: safeName,
+    });
+    const attachment = await prisma.financeTransactionAttachment.create({
+      data: {
+        transactionId: id,
+        createdById: user.id,
+        fileName: safeName,
+        contentType: file.type,
+        size: bytes.length,
+        storageKey,
+      },
+      select: { id: true, fileName: true, contentType: true, size: true, createdAt: true },
+    });
+    return NextResponse.json({ attachment }, { status: 201 });
+  } catch {
+    await deletePrivateAsset(storageKey).catch(() => undefined);
+    return NextResponse.json({ error: "Receipt upload failed. Please try again." }, { status: 503 });
+  }
 }

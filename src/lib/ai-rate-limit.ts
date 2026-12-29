@@ -18,7 +18,10 @@ export async function consumeAiRequest(userId: string) {
   const limit = configuredLimit();
   if (row.requestCount === 1) {
     await prisma.aiRateLimit.deleteMany({
-      where: { windowStart: { lt: new Date(now.getTime() - 24 * 60 * 60 * 1000) } },
+      where: {
+        userId,
+        windowStart: { lt: new Date(now.getTime() - 24 * 60 * 60 * 1000) },
+      },
     });
   }
   return {

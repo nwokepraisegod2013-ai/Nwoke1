@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CalendarDays, CheckCircle2, Flag, Loader2, Plus, Trash2
 } from "lucide-react";
@@ -43,6 +43,8 @@ function isOverdue(milestone: Milestone) {
 }
 
 export default function BusinessMilestones({ projectId, canManage }: Props) {
+  const containerRef = useRef<HTMLElement | null>(null);
+  const hasLoadedRef = useRef(false);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -52,6 +54,9 @@ export default function BusinessMilestones({ projectId, canManage }: Props) {
   const [description, setDescription] = useState("");
   const [dueDate, setDueDate] = useState("");
   const [error, setError] = useState("");
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -68,6 +73,8 @@ export default function BusinessMilestones({ projectId, canManage }: Props) {
       }
 
       setMilestones(data.milestones || []);
+      setNextCursor(data.pagination?.nextCursor ?? null);
+      setHasMore(Boolean(data.pagination?.hasMore));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load milestones.");
     } finally {
@@ -75,8 +82,44 @@ export default function BusinessMilestones({ projectId, canManage }: Props) {
     }
   }, [projectId]);
 
+  async function loadMore() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const response = await fetch(
+        `/api/business/milestones?projectId=${encodeURIComponent(projectId)}&cursor=${encodeURIComponent(nextCursor)}`
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Unable to load more milestones.");
+      setMilestones((current) => [...current, ...(data.milestones || [])]);
+      setNextCursor(data.pagination?.nextCursor ?? null);
+      setHasMore(Boolean(data.pagination?.hasMore));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load more milestones.");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   useEffect(() => {
-    void load();
+    const element = containerRef.current;
+    if (!element || hasLoadedRef.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      hasLoadedRef.current = true;
+      void load();
+      return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        hasLoadedRef.current = true;
+        observer.disconnect();
+        void load();
+      }
+    }, { rootMargin: "300px" });
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [load]);
 
   function resetForm() {
@@ -192,7 +235,7 @@ export default function BusinessMilestones({ projectId, canManage }: Props) {
     : 0;
 
   return (
-    <section className="business-milestones">
+    <section className="business-milestones" ref={containerRef}>
       <div className="business-milestone-heading">
         <div className="business-milestone-title">
           <Flag size={16} />
@@ -235,7 +278,7 @@ export default function BusinessMilestones({ projectId, canManage }: Props) {
       )}
 
       {error && (
-        <div className="business-milestone-error" role="alert">{error}</div>
+        <div className="business-milestone-error" role="alert">{error} <button className="button button-secondary business-small-button" type="button" onClick={() => void load()}>Retry</button></div>
       )}
 
       {showForm && canManage && (
@@ -358,6 +401,15 @@ export default function BusinessMilestones({ projectId, canManage }: Props) {
           ))}
         </div>
       )}
+
+      {hasMore && <button
+        className="button button-secondary business-small-button"
+        type="button"
+        onClick={() => void loadMore()}
+        disabled={loadingMore}
+      >
+        {loadingMore ? "Loading milestones…" : "Load more milestones"}
+      </button>}
     </section>
   );
 }

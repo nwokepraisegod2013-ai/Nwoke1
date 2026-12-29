@@ -49,6 +49,9 @@ export default function StatementImporter({
   const [fileName, setFileName] = useState("");
   const [projectId, setProjectId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectCursor, setProjectCursor] = useState<string | null>(null);
+  const [hasMoreProjects, setHasMoreProjects] = useState(false);
+  const [loadingMoreProjects, setLoadingMoreProjects] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -56,7 +59,7 @@ export default function StatementImporter({
   useEffect(() => {
     if (!workspaceId) return;
     let active = true;
-    fetch("/api/business/projects", { cache: "no-store" })
+    fetch(`/api/business/projects?workspaceId=${encodeURIComponent(workspaceId)}`, { cache: "no-store" })
       .then(async (response) => {
         const result = await response.json();
         if (!response.ok) throw new Error(responseError(result, "Unable to load projects."));
@@ -65,8 +68,9 @@ export default function StatementImporter({
       .then((result) => {
         if (!active) return;
         setProjects((result.projects || [])
-          .filter((item: Project) => item.workspaceId === workspaceId)
           .map((item: Project) => ({ id: item.id, name: item.name, workspaceId: item.workspaceId })));
+        setProjectCursor(result.pagination?.nextCursor ?? null);
+        setHasMoreProjects(Boolean(result.pagination?.hasMore));
       })
       .catch(() => {
         if (active) setProjects([]);
@@ -76,6 +80,24 @@ export default function StatementImporter({
 
   const selectedCount = useMemo(() => rows.filter((row) => row.selected).length, [rows]);
   const nonImportableCount = useMemo(() => rows.filter((row) => row.kind === "TRANSFER" || row.kind === "OTHER").length, [rows]);
+
+  async function loadMoreProjects() {
+    if (!projectCursor || loadingMoreProjects) return;
+    setLoadingMoreProjects(true);
+    try {
+      const params = new URLSearchParams({ workspaceId, cursor: projectCursor });
+      const response = await fetch(`/api/business/projects?${params.toString()}`, { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(responseError(result, "Unable to load more projects."));
+      setProjects((current) => [...current, ...(result.projects || [])]);
+      setProjectCursor(result.pagination?.nextCursor ?? null);
+      setHasMoreProjects(Boolean(result.pagination?.hasMore));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load more projects.");
+    } finally {
+      setLoadingMoreProjects(false);
+    }
+  }
 
   async function analyze() {
     if (!file) {
@@ -203,6 +225,7 @@ export default function StatementImporter({
           <div className="finance-import-summary">
             <div><strong>{fileName}</strong><span>{rows.length} rows found · {selectedCount} ready to import</span></div>
             {projects.length > 0 && <label className="finance-import-project"><span>Project for imported rows</span><select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">No project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}
+            {hasMoreProjects && <button className="finance-secondary-button" type="button" onClick={() => void loadMoreProjects()} disabled={loadingMoreProjects}>{loadingMoreProjects ? "Loading projects…" : "Load more projects"}</button>}
           </div>
           {nonImportableCount > 0 && <div className="finance-import-warning"><AlertCircle size={16} /><span>{nonImportableCount} transfer or unclear row(s) need a type decision. Finance records income and expenses; transfers between your own accounts should not be counted as profit or loss.</span></div>}
           {error && <div className="finance-error" role="alert"><AlertCircle size={16} /> {error}</div>}

@@ -3,6 +3,7 @@ import { FinanceTransactionType, Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { getBudgetActuals } from "@/lib/finance-budget-actuals";
 import { z } from "zod";
 
 const ZERO = new Prisma.Decimal(0);
@@ -237,28 +238,37 @@ export async function GET(req: Request) {
       return date;
     });
 
-    const monthlyGroups = await Promise.all(
-      monthStarts.map((monthStart) => {
-        const nextStart = new Date(monthStart);
-        nextStart.setUTCMonth(nextStart.getUTCMonth() + 1);
-
-        return prisma.financeTransaction.groupBy({
-          by: ["currency", "type"],
-          where: {
-            ...scopeWhere,
-            occurredAt: {
-              gte: monthStart,
-              lt: nextStart,
-            },
-          },
-          _sum: { amount: true },
-        });
-      })
-    );
+    const lastMonthEnd = new Date(monthStarts[monthStarts.length - 1]);
+    lastMonthEnd.setUTCMonth(lastMonthEnd.getUTCMonth() + 1);
+    const monthlyGroups = await prisma.$queryRaw<Array<{
+      month: string;
+      currency: string;
+      type: FinanceTransactionType;
+      amount: Prisma.Decimal;
+    }>>`
+      SELECT
+        to_char(date_trunc('month', "occurredAt"), 'YYYY-MM') AS "month",
+        "currency",
+        "type",
+        SUM("amount") AS "amount"
+      FROM "FinanceTransaction"
+      WHERE "ownerId" = ${scope.ownerId}
+        AND "workspaceId" IS NOT DISTINCT FROM ${scope.workspaceId}
+        AND "occurredAt" >= ${monthStarts[0]}
+        AND "occurredAt" < ${lastMonthEnd}
+      GROUP BY 1, 2, 3
+      ORDER BY 1, 2
+    `;
+    const monthlyGroupsByMonth = new Map<string, typeof monthlyGroups>();
+    for (const group of monthlyGroups) {
+      const groups = monthlyGroupsByMonth.get(group.month) ?? [];
+      groups.push(group);
+      monthlyGroupsByMonth.set(group.month, groups);
+    }
 
     for (let index = 0; index < monthStarts.length; index++) {
       const monthStart = monthStarts[index];
-      const groups = monthlyGroups[index];
+      const groups = monthlyGroupsByMonth.get(monthStart.toISOString().slice(0, 7)) ?? [];
 
       const monthlyMap = new Map<
         string,
@@ -271,7 +281,7 @@ export async function GET(req: Request) {
           expenses: ZERO,
         };
 
-        const amount = group._sum.amount ?? ZERO;
+        const amount = group.amount ?? ZERO;
 
         if (group.type === FinanceTransactionType.INCOME) {
           entry.income = amount;
@@ -316,60 +326,30 @@ export async function GET(req: Request) {
       },
     });
 
-    const budgetResults = await Promise.all(
-      budgets.map(async (budget) => {
-        const budgetStart =
-          budget.startDate > fromDate ? budget.startDate : fromDate;
+    const budgetActuals = await getBudgetActuals({
+      budgetIds: budgets.map((budget) => budget.id),
+      ownerId: scope.ownerId,
+      workspaceId: scope.workspaceId,
+      range: { from: fromDate, toExclusive: endExclusive },
+    });
+    const budgetResults = budgets.map((budget) => {
+      const spent = budgetActuals.get(budget.id) ?? ZERO;
+      const remaining = new Prisma.Decimal(budget.amount).minus(spent);
+      const utilization = spent
+        .dividedBy(budget.amount)
+        .times(100);
 
-        // Budget end dates are inclusive calendar dates.
-        const budgetEndExclusive = new Date(
-          Date.UTC(
-            budget.endDate.getUTCFullYear(),
-            budget.endDate.getUTCMonth(),
-            budget.endDate.getUTCDate() + 1
-          )
-        );
-
-        const budgetEnd =
-          budgetEndExclusive < endExclusive
-            ? budgetEndExclusive
-            : endExclusive;
-
-        const actual = await prisma.financeTransaction.aggregate({
-          where: {
-            ...scopeWhere,
-            type: FinanceTransactionType.EXPENSE,
-            currency: budget.currency,
-            occurredAt: {
-              gte: budgetStart,
-              lt: budgetEnd,
-            },
-            ...(budget.categoryId
-              ? { categoryId: budget.categoryId }
-              : {}),
-
-          },
-          _sum: { amount: true },
-        });
-
-        const spent = actual._sum.amount ?? ZERO;
-        const remaining = new Prisma.Decimal(budget.amount).minus(spent);
-        const utilization = spent
-          .dividedBy(budget.amount)
-          .times(100);
-
-        return {
-          ...budget,
-          amount: decimalString(new Prisma.Decimal(budget.amount)),
-          spent: decimalString(spent),
-          remaining: decimalString(remaining),
-          utilizationPercentage: decimalString(
-            utilization.toDecimalPlaces(2)
-          ),
-          isOverBudget: spent.greaterThan(budget.amount),
-        };
-      })
-    );
+      return {
+        ...budget,
+        amount: decimalString(new Prisma.Decimal(budget.amount)),
+        spent: decimalString(spent),
+        remaining: decimalString(remaining),
+        utilizationPercentage: decimalString(
+          utilization.toDecimalPlaces(2)
+        ),
+        isOverBudget: spent.greaterThan(budget.amount),
+      };
+    });
 
     const recentTransactions =
       await prisma.financeTransaction.findMany({

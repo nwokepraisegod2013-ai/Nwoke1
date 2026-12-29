@@ -176,6 +176,7 @@ model Activity {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
+  @@index([userId, type, createdAt], map: "Activity_user_type_created_idx")
 }
 
 model BusinessWorkspace {
@@ -210,6 +211,8 @@ model BusinessProject {
   notes               BusinessProjectNote[]
   financeTransactions FinanceTransaction[]
   createdAt           DateTime              @default(now())
+
+  @@index([workspaceId, createdAt, id], map: "BusinessProject_workspace_created_id_idx")
 }
 
 model BusinessProjectNote {
@@ -227,7 +230,7 @@ model BusinessProjectNote {
   createdAt DateTime @default(now())
 
   @@unique([projectId, noteId])
-  @@index([projectId, createdAt])
+  @@index([projectId, createdAt, id], map: "BusinessTask_project_created_id_idx")
   @@index([noteId])
   @@index([addedById])
 }
@@ -248,6 +251,7 @@ model BusinessTask {
 
   @@index([assigneeId])
   @@index([priority])
+  @@index([projectId, createdAt])
 }
 
 model BusinessMilestone {
@@ -266,6 +270,7 @@ model BusinessMilestone {
 
   @@index([projectId, status])
   @@index([projectId, dueDate])
+  @@index([projectId, createdAt, id], map: "BusinessMilestone_project_created_id_idx")
 }
 
 model FinanceAccount {
@@ -351,6 +356,8 @@ model FinanceTransaction {
 
   @@index([ownerId, occurredAt])
   @@index([ownerId, type, occurredAt])
+  @@index([ownerId, workspaceId, type, currency, occurredAt], map: "FinanceTransaction_owner_scope_type_currency_date_idx")
+  @@index([ownerId, workspaceId, occurredAt], map: "FinanceTransaction_owner_scope_date_idx")
   @@index([accountId, occurredAt])
   @@index([workspaceId, occurredAt])
   @@index([categoryId, occurredAt])
@@ -379,7 +386,8 @@ model FinanceTransactionAttachment {
   fileName      String             @db.VarChar(255)
   contentType   String             @db.VarChar(100)
   size          Int
-  data          Bytes
+  data          Bytes?
+  storageKey    String?
   createdAt     DateTime           @default(now())
 
   @@index([transactionId, createdAt])
@@ -439,6 +447,7 @@ model FinanceBudget {
 
   @@index([ownerId, startDate, endDate])
   @@index([workspaceId, startDate, endDate])
+  @@index([ownerId, workspaceId, startDate], map: "FinanceBudget_owner_scope_start_idx")
 }
 
 model BusinessWorkspaceMember {

@@ -42,6 +42,10 @@ type Project = {
   workspaceId: string;
   createdAt: string;
   tasks: Task[];
+  taskCount: number;
+  completedTaskCount: number;
+  overdueTaskCount: number;
+  hasMoreTasks: boolean;
 };
 
 type Workspace = {
@@ -100,6 +104,10 @@ export default function BusinessManager() {
   const [editTaskAssigneeId, setEditTaskAssigneeId] = useState("");
   const [taskDueDate, setTaskDueDate] = useState("");
   const [assigneesByWorkspace, setAssigneesByWorkspace] = useState<Record<string, Assignee[]>>({});
+  const [loadingTasksProject, setLoadingTasksProject] = useState<string | null>(null);
+  const [projectCursor, setProjectCursor] = useState<string | null>(null);
+  const [hasMoreProjects, setHasMoreProjects] = useState(false);
+  const [loadingMoreProjects, setLoadingMoreProjects] = useState(false);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showProjectForm, setShowProjectForm] = useState<string | null>(null);
@@ -124,7 +132,7 @@ export default function BusinessManager() {
     try {
       const [workspaceData, projectData] = await Promise.all([
         request("/api/business"),
-        request("/api/business/projects"),
+        request("/api/business/projects?includeTasks=true"),
       ]);
       const nextWorkspaces: Workspace[] = workspaceData.workspaces || [];
       const nextProjects: Project[] = projectData.projects || [];
@@ -146,6 +154,8 @@ export default function BusinessManager() {
       setAssigneesByWorkspace(Object.fromEntries(assigneeEntries));
       setWorkspaces(nextWorkspaces);
       setProjects(nextProjects);
+      setProjectCursor(projectData.pagination?.nextCursor ?? null);
+      setHasMoreProjects(Boolean(projectData.pagination?.hasMore));
 
       setExpanded(previous => {
         const next = { ...previous };
@@ -165,13 +175,44 @@ export default function BusinessManager() {
     void load();
   }, [load]);
 
-  const allTasks = useMemo(() => projects.flatMap(project => project.tasks || []), [projects]);
-  const completedTasks = allTasks.filter(task => task.status === "DONE").length;
-  const overdueTasks = allTasks.filter(task =>
-    task.dueDate &&
-    new Date(task.dueDate).getTime() < new Date(new Date().toDateString()).getTime() &&
-    task.status !== "DONE"
-  ).length;
+  async function loadMoreProjects() {
+    if (!projectCursor || loadingMoreProjects) return;
+    setLoadingMoreProjects(true);
+    setError("");
+    try {
+      const data = await request(`/api/business/projects?includeTasks=true&cursor=${encodeURIComponent(projectCursor)}`);
+      setProjects((current) => [...current, ...(data.projects || [])]);
+      setProjectCursor(data.pagination?.nextCursor ?? null);
+      setHasMoreProjects(Boolean(data.pagination?.hasMore));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load more projects.");
+    } finally {
+      setLoadingMoreProjects(false);
+    }
+  }
+
+  async function loadMoreTasks(projectId: string) {
+    const project = projects.find((item) => item.id === projectId);
+    const cursor = project?.tasks.at(-1)?.id;
+    if (!project || !cursor || loadingTasksProject) return;
+
+    setLoadingTasksProject(projectId);
+    setError("");
+    try {
+      const data = await request(`/api/business/tasks?projectId=${encodeURIComponent(projectId)}&cursor=${encodeURIComponent(cursor)}`);
+      setProjects((current) => current.map((item) => item.id === projectId
+        ? { ...item, tasks: [...item.tasks, ...(data.tasks || [])], hasMoreTasks: Boolean(data.pagination?.hasMore) }
+        : item));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load more tasks.");
+    } finally {
+      setLoadingTasksProject(null);
+    }
+  }
+
+  const totalTaskCount = projects.reduce((sum, project) => sum + project.taskCount, 0);
+  const completedTasks = projects.reduce((sum, project) => sum + project.completedTaskCount, 0);
+  const overdueTasks = projects.reduce((sum, project) => sum + project.overdueTaskCount, 0);
 
   const filteredWorkspaces = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -479,11 +520,11 @@ export default function BusinessManager() {
         </div>
         <div className="business-stat-card">
           <span className="business-stat-icon violet"><FolderKanban size={19}/></span>
-          <div><span>Projects</span><strong>{projects.length}</strong></div>
+          <div><span>Projects shown</span><strong>{projects.length}{hasMoreProjects ? "+" : ""}</strong></div>
         </div>
         <div className="business-stat-card">
           <span className="business-stat-icon green"><ListTodo size={19}/></span>
-          <div><span>Tasks completed</span><strong>{completedTasks}<small> / {allTasks.length}</small></strong></div>
+          <div><span>Tasks completed (shown projects)</span><strong>{completedTasks}<small> / {totalTaskCount}</small></strong></div>
         </div>
         <div className="business-stat-card">
           <span className="business-stat-icon amber"><Clock3 size={19}/></span>
@@ -513,8 +554,8 @@ export default function BusinessManager() {
           {filteredWorkspaces.map(workspace => {
             const workspaceProjects = workspace.projects ||
               projects.filter(project => project.workspaceId === workspace.id);
-            const workspaceTasks = workspaceProjects.flatMap(project => project.tasks || []);
-            const done = workspaceTasks.filter(task => task.status === "DONE").length;
+            const workspaceTaskCount = workspaceProjects.reduce((sum, project) => sum + project.taskCount, 0);
+            const workspaceDone = workspaceProjects.reduce((sum, project) => sum + project.completedTaskCount, 0);
             const canEditWorkspace = workspace.role === "OWNER" || workspace.role === "ADMIN";
             const canDeleteWorkspace = workspace.isOwner;
             const canManageProjects =
@@ -533,7 +574,7 @@ export default function BusinessManager() {
                   <div className="business-workspace-title">
                     <h3>{workspace.name}</h3>
                      <span className="business-role-badge">{statusLabel(workspace.role)}</span>
-                    <p>{workspace.description || "Business workspace"} Â· {workspaceProjects.length} projects Â· {workspaceTasks.length} tasks</p>
+                    <p>{workspace.description || "Business workspace"} · {workspaceProjects.length} projects shown · {workspaceTaskCount} tasks</p>
                   </div>
                   {canEditWorkspace && (<button
                     className="button button-secondary business-small-button"
@@ -601,11 +642,11 @@ export default function BusinessManager() {
                       </form>
                     )}
 
-                    {workspaceTasks.length > 0 && (
+                    {workspaceTaskCount > 0 && (
                       <div className="business-progress-line">
                         <span>Task completion</span>
-                        <strong>{Math.round((done / workspaceTasks.length) * 100)}%</strong>
-                        <div className="business-progress-track"><span style={{ width: `${(done / workspaceTasks.length) * 100}%` }}/></div>
+                        <strong>{Math.round((workspaceDone / workspaceTaskCount) * 100)}%</strong>
+                        <div className="business-progress-track"><span style={{ width: `${(workspaceDone / workspaceTaskCount) * 100}%` }}/></div>
                       </div>
                     )}
                     {(workspace.role === "OWNER" || workspace.role === "ADMIN") && (
@@ -636,7 +677,7 @@ export default function BusinessManager() {
                           <span className="business-project-symbol"><FolderKanban size={18}/></span>
                           <div className="business-project-name">
                             <h4>{project.name}</h4>
-                            <span>{project.tasks.length} tasks</span>
+                            <span>{project.taskCount} tasks</span>
                           </div>
                           <Link className="button button-secondary business-small-button" href={`/workspace/business/projects/${encodeURIComponent(project.id)}/finance`}>
                             <WalletCards size={14} /> Project finance
@@ -829,6 +870,14 @@ export default function BusinessManager() {
                             ))}
                           </div>
                         )}
+                        {project.hasMoreTasks && <button
+                          className="button button-secondary business-small-button"
+                          type="button"
+                          onClick={() => void loadMoreTasks(project.id)}
+                          disabled={loadingTasksProject !== null}
+                        >
+                          {loadingTasksProject === project.id ? "Loading tasks…" : `Load more tasks (${project.taskCount - project.tasks.length} remaining)`}
+                        </button>}
                       </article>
                     ))}
                   </div>
@@ -838,6 +887,12 @@ export default function BusinessManager() {
           })}
         </div>
       )}
+
+      {!loading && hasMoreProjects && <div className="business-load-more-projects">
+        <button className="button button-secondary" type="button" onClick={() => void loadMoreProjects()} disabled={loadingMoreProjects}>
+          {loadingMoreProjects ? "Loading projects…" : "Load 50 more projects"}
+        </button>
+      </div>}
 
       <div className="business-finance-link">
         <div className="business-finance-icon"><WalletCards size={21}/></div>

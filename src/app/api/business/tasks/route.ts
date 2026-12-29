@@ -15,6 +15,73 @@ const schema = z.object({
   assigneeId: z.string().cuid().nullable().optional(),
 });
 
+const taskPageSchema = z.object({
+  projectId: z.string().cuid(),
+  cursor: z.string().cuid().optional(),
+});
+
+const TASK_PAGE_SIZE = 20;
+
+export async function GET(req: Request) {
+  try {
+    const user = await getAppUser();
+    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+    const url = new URL(req.url);
+    const parsed = taskPageSchema.safeParse({
+      projectId: url.searchParams.get("projectId"),
+      ...(url.searchParams.get("cursor") ? { cursor: url.searchParams.get("cursor") } : {}),
+    });
+    if (!parsed.success) return NextResponse.json({ error: "Invalid task page request." }, { status: 400 });
+
+    const project = await prisma.businessProject.findFirst({
+      where: {
+        id: parsed.data.projectId,
+        workspace: {
+          OR: [
+            { ownerId: user.id },
+            { members: { some: { userId: user.id } } },
+          ],
+        },
+      },
+      select: { id: true },
+    });
+    if (!project) return NextResponse.json({ error: "Project not found." }, { status: 404 });
+
+    if (parsed.data.cursor) {
+      const cursorTask = await prisma.businessTask.findFirst({
+        where: { id: parsed.data.cursor, projectId: project.id },
+        select: { id: true },
+      });
+      if (!cursorTask) return NextResponse.json({ error: "Task page cursor is unavailable." }, { status: 400 });
+    }
+
+    const rows = await prisma.businessTask.findMany({
+      where: { projectId: project.id },
+      ...(parsed.data.cursor ? { cursor: { id: parsed.data.cursor }, skip: 1 } : {}),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: TASK_PAGE_SIZE + 1,
+      include: {
+        assignee: {
+          select: { id: true, name: true, email: true, imageUrl: true },
+        },
+      },
+    });
+    const hasMore = rows.length > TASK_PAGE_SIZE;
+    const tasks = rows.slice(0, TASK_PAGE_SIZE);
+
+    return NextResponse.json({
+      tasks,
+      pagination: {
+        hasMore,
+        nextCursor: hasMore ? tasks[tasks.length - 1]?.id ?? null : null,
+      },
+    }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return NextResponse.json({ error: "Unable to retrieve project tasks." }, { status: 500 });
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const user = await getAppUser();

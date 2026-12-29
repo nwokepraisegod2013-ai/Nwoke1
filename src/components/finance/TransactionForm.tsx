@@ -103,6 +103,9 @@ export default function TransactionForm({
   const [categories, setCategories] = useState<Category[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectCursor, setProjectCursor] = useState<string | null>(null);
+  const [hasMoreProjects, setHasMoreProjects] = useState(false);
+  const [loadingMoreProjects, setLoadingMoreProjects] = useState(false);
   const [notes, setNotes] = useState<Note[]>([]);
   const [selectedNote, setSelectedNote] = useState<Note | null>(null);
   const [noteSearch, setNoteSearch] = useState("");
@@ -125,16 +128,14 @@ export default function TransactionForm({
           window.location.search
         ).get("workspaceId") || "";
 
-        const [workspaceResponse, projectResponse, transactionResponse] = await Promise.all([
+        const [workspaceResponse, transactionResponse] = await Promise.all([
           fetch("/api/business", { cache: "no-store" }),
-          fetch("/api/business/projects", { cache: "no-store" }),
           transactionId
             ? fetch(`/api/finance/transactions/${transactionId}`, { cache: "no-store" })
             : Promise.resolve(null),
         ]);
 
         const workspaceData = await workspaceResponse.json();
-        const projectData = await projectResponse.json();
 
         if (!workspaceResponse.ok) {
           throw new Error(workspaceData.error || "Unable to load workspaces.");
@@ -164,7 +165,6 @@ export default function TransactionForm({
         );
 
         setWorkspaces(availableWorkspaces);
-        setProjects(projectData.projects || []);
         setSelectedNote(!selectedWorkspaceId ? item?.note || null : null);
         setWorkspaceId(selectedWorkspaceId);
         setProjectId(item?.projectId || new URLSearchParams(window.location.search).get("projectId") || "");
@@ -203,6 +203,52 @@ export default function TransactionForm({
       active = false;
     };
   }, [transactionId]);
+
+  useEffect(() => {
+    if (!workspaceId) {
+      setProjects([]);
+      setProjectCursor(null);
+      setHasMoreProjects(false);
+      return;
+    }
+
+    let active = true;
+    async function loadWorkspaceProjects() {
+      try {
+        const params = new URLSearchParams({ workspaceId });
+        const response = await fetch(`/api/business/projects?${params.toString()}`, { cache: "no-store" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Unable to load projects.");
+        if (!active) return;
+        setProjects(data.projects || []);
+        setProjectCursor(data.pagination?.nextCursor ?? null);
+        setHasMoreProjects(Boolean(data.pagination?.hasMore));
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : "Unable to load projects.");
+      }
+    }
+
+    void loadWorkspaceProjects();
+    return () => { active = false; };
+  }, [workspaceId]);
+
+  async function loadMoreProjects() {
+    if (!workspaceId || !projectCursor || loadingMoreProjects) return;
+    setLoadingMoreProjects(true);
+    try {
+      const params = new URLSearchParams({ workspaceId, cursor: projectCursor });
+      const response = await fetch(`/api/business/projects?${params.toString()}`, { cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Unable to load more projects.");
+      setProjects((current) => [...current, ...(data.projects || [])]);
+      setProjectCursor(data.pagination?.nextCursor ?? null);
+      setHasMoreProjects(Boolean(data.pagination?.hasMore));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load more projects.");
+    } finally {
+      setLoadingMoreProjects(false);
+    }
+  }
 
   useEffect(() => {
     if (loading || workspaceId) return;
@@ -639,13 +685,20 @@ export default function TransactionForm({
             </label>
 
             {workspaceId && (
-              <label className="finance-form-field">
-                <span>Project (optional)</span>
-                <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-                  <option value="">No project</option>
-                  {projects.filter((project) => project.workspaceId === workspaceId).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-                </select>
-              </label>
+              <div>
+                <label className="finance-form-field">
+                  <span>Project (optional)</span>
+                  <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+                    <option value="">No project</option>
+                    {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                  </select>
+                </label>
+                {hasMoreProjects && (
+                  <button className="finance-secondary-button" type="button" onClick={() => void loadMoreProjects()} disabled={loadingMoreProjects}>
+                    {loadingMoreProjects ? "Loading projects…" : "Load more projects"}
+                  </button>
+                )}
+              </div>
             )}
 
             {!workspaceId && (

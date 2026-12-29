@@ -15,6 +15,12 @@ const schema = z.object({
   dueDate: z.string().datetime().nullable().optional(),
 });
 
+const listQuerySchema = z.object({
+  projectId: z.string().cuid().optional(),
+  cursor: z.string().cuid().optional(),
+});
+const PAGE_SIZE = 50;
+
 export async function GET(req: Request) {
   try {
     const user = await getAppUser();
@@ -23,10 +29,15 @@ export async function GET(req: Request) {
     }
 
     const { searchParams } = new URL(req.url);
-    const projectId = searchParams.get("projectId");
+    const parsedQuery = listQuerySchema.safeParse({
+      ...(searchParams.get("projectId") ? { projectId: searchParams.get("projectId") } : {}),
+      ...(searchParams.get("cursor") ? { cursor: searchParams.get("cursor") } : {}),
+    });
+    if (!parsedQuery.success) {
+      return NextResponse.json({ error: "Invalid milestone page request." }, { status: 400 });
+    }
 
-    const milestones = await prisma.businessMilestone.findMany({
-      where: {
+    const where = {
         project: {
           workspace: {
             OR: [
@@ -34,9 +45,23 @@ export async function GET(req: Request) {
               { members: { some: { userId: user.id } } },
             ],
           },
-          ...(projectId ? { id: projectId } : {}),
+          ...(parsedQuery.data.projectId ? { id: parsedQuery.data.projectId } : {}),
         },
-      },
+      };
+    if (parsedQuery.data.cursor) {
+      const cursorMilestone = await prisma.businessMilestone.findFirst({
+        where: { id: parsedQuery.data.cursor, ...where },
+        select: { id: true },
+      });
+      if (!cursorMilestone) {
+        return NextResponse.json({ error: "Milestone page cursor is unavailable." }, { status: 400 });
+      }
+    }
+
+    const rows = await prisma.businessMilestone.findMany({
+      where,
+      ...(parsedQuery.data.cursor ? { cursor: { id: parsedQuery.data.cursor }, skip: 1 } : {}),
+      take: PAGE_SIZE + 1,
       include: {
         project: {
           select: {
@@ -46,10 +71,18 @@ export async function GET(req: Request) {
           },
         },
       },
-      orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
+      orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }, { id: "asc" }],
     });
+    const hasMore = rows.length > PAGE_SIZE;
+    const milestones = rows.slice(0, PAGE_SIZE);
 
-    return NextResponse.json({ milestones });
+    return NextResponse.json({
+      milestones,
+      pagination: {
+        hasMore,
+        nextCursor: hasMore ? milestones[milestones.length - 1]?.id ?? null : null,
+      },
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json(
       { error: "Unable to retrieve milestones." },

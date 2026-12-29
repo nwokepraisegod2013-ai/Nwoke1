@@ -11,7 +11,7 @@ Nwoke is a Next.js application for personal notes, collaborative business worksp
 
 ## Known scope limits
 
-Receipt uploads accept PDF, JPEG, PNG and WebP files up to 5 MB and store them in PostgreSQL with authenticated downloads. This keeps the feature self-contained but uses database storage; a high-volume deployment should move receipt bytes to managed object storage. Finance exports CSV and the reports page uses the browser's Print / Save PDF flow. Project reports show lifetime cash-basis income, expenses, net, task progress and milestone completion, with currencies kept separate. The P&L does not provide accrual accounting or tax advice.
+Receipt uploads accept PDF, JPEG, PNG and WebP files up to 5 MB. When configured, new receipts use Cloudinary raw authenticated assets and time-limited download URLs; old PostgreSQL receipts remain readable until the backfill script moves them. Without Cloudinary settings, Nwoke keeps the existing database storage path so uploads continue to work during setup. Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` to move receipt bytes off Neon. Finance exports CSV and the reports page uses the browser's Print / Save PDF flow. Project reports show lifetime cash-basis income, expenses, net, task progress and milestone completion, with currencies kept separate. The P&L does not provide accrual accounting or tax advice.
 
 Bank statement imports send the uploaded statement to Gemini for extraction. Nwoke does not retain the source statement; only transactions the user selects are saved, with duplicate protection and transaction audit entries. Transfers between a user's own accounts are identified for review because Finance currently records income and expenses only.
 
@@ -40,6 +40,22 @@ Set `DATABASE_URL`, `DIRECT_URL`, Clerk keys, `GEMINI_API_KEY`, and the Livebloc
 `AI_REQUESTS_PER_MINUTE` defaults to 10 requests per signed-in user per minute and is enforced through the shared PostgreSQL database, so it applies across app instances.
 
 `prisma migrate deploy` applies the checked-in migration history. Review and back up an existing production database before applying migrations. Do not use `prisma db push` as a production migration process.
+
+For an existing production database, set the Cloudinary values, then apply the schema migration and scale indexes before deploying the new application:
+
+```powershell
+npx prisma generate
+node --env-file=.env .\scripts\apply-scale-indexes.mjs
+npx prisma migrate deploy
+```
+
+The index script uses `DIRECT_URL` and PostgreSQL concurrent index builds so normal writes can continue. After deploying the new application, move existing receipt bytes out of PostgreSQL with:
+
+```powershell
+node --env-file=.env .\scripts\migrate-receipts-to-cloudinary.mjs
+```
+
+The receipt backfill is resumable: it keeps the PostgreSQL copy until a Cloudinary upload succeeds and the attachment row is updated. Receipt assets use authenticated delivery; Nwoke authorizes each request before returning a short-lived download URL.
 
 ## Main routes
 

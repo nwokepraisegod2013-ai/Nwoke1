@@ -9,15 +9,23 @@ export default function AnalyticsPage() {
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
+    let inFlight = false;
     const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try { const r = await fetch("/api/analytics", { cache: "no-store" }); if (!r.ok) throw new Error("Unable to load analytics"); const d = await r.json(); if (live) { setStats(d); setUpdated(new Date()); setError(""); } }
       catch (e) { if (live) setError(e instanceof Error ? e.message : "Analytics unavailable"); }
+      finally { inFlight = false; }
     };
-    void load(); const timer = setInterval(load, 10000);
-    return () => { live = false; clearInterval(timer); };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    void load(); const timer = setInterval(refreshWhenVisible, 60000);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", refreshWhenVisible); };
   }, []);
   const max = Math.max(1, ...(stats?.activity.map(x => x.activity) || [1]));
-  return <div className="page-wrap"><header className="page-header"><div><div className="eyebrow">WORKSPACE INSIGHTS</div><h1>Analytics</h1><p>Understand how your workspace is being used.</p></div><span className="live-pill"><i/> Live · refreshes every 10 seconds</span></header>
+  return <div className="page-wrap"><header className="page-header"><div><div className="eyebrow">WORKSPACE INSIGHTS</div><h1>Analytics</h1><p>Understand how your workspace is being used.</p></div><span className="live-pill"><i/> Live · refreshes every minute</span></header>
     {error && <p className="error-text">{error}</p>}
     {!stats ? <p className="muted">Loading analytics…</p> : <>
       <div className="stats-grid">

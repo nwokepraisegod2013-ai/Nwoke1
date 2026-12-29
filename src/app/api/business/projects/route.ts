@@ -12,26 +12,73 @@ const schema = z.object({
   workspaceId: z.string().cuid(),
 });
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const user = await getAppUser();
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const projects = await prisma.businessProject.findMany({
-      where: {
-        workspace: {
-          OR: [
-            { ownerId: user.id },
-            { members: { some: { userId: user.id } } },
-          ],
-        },
+    const url = new URL(request.url);
+    const includeTasks = url.searchParams.get("includeTasks") === "true";
+    const cursor = url.searchParams.get("cursor");
+    const workspaceId = url.searchParams.get("workspaceId");
+    if (workspaceId && !z.string().cuid().safeParse(workspaceId).success) {
+      return NextResponse.json({ error: "Invalid workspace identifier." }, { status: 400 });
+    }
+    if (cursor && !z.string().cuid().safeParse(cursor).success) {
+      return NextResponse.json({ error: "Invalid project page cursor." }, { status: 400 });
+    }
+    const where = {
+      workspace: {
+        ...(workspaceId ? { id: workspaceId } : {}),
+        OR: [
+          { ownerId: user.id },
+          { members: { some: { userId: user.id } } },
+        ],
       },
+    };
+
+    if (cursor) {
+      const cursorProject = await prisma.businessProject.findFirst({
+        where: { id: cursor, workspace: where.workspace },
+        select: { id: true },
+      });
+      if (!cursorProject) {
+        return NextResponse.json({ error: "Project page cursor is unavailable." }, { status: 400 });
+      }
+    }
+
+    if (!includeTasks) {
+      const rows = await prisma.businessProject.findMany({
+        where,
+        select: { id: true, name: true, status: true, workspaceId: true, createdAt: true },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+        take: 51,
+      });
+      const hasMore = rows.length > 50;
+      const projects = rows.slice(0, 50);
+      return NextResponse.json({
+        projects,
+        pagination: {
+          hasMore,
+          nextCursor: hasMore ? projects[projects.length - 1]?.id ?? null : null,
+        },
+      });
+    }
+
+    const projectRows = await prisma.businessProject.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take: 51,
       include: {
         workspace: { select: { id: true, name: true } },
+        _count: { select: { tasks: true } },
         tasks: {
-          orderBy: { createdAt: "desc" },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 20,
           include: {
             assignee: {
               select: { id: true, name: true, email: true, imageUrl: true },
@@ -39,10 +86,47 @@ export async function GET() {
           },
         },
       },
-      orderBy: { createdAt: "desc" },
     });
 
-    return NextResponse.json({ projects });
+    const hasMoreProjects = projectRows.length > 50;
+    const projects = projectRows.slice(0, 50);
+    const projectIds = projects.map((project) => project.id);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const [completedGroups, overdueGroups] = projectIds.length
+      ? await Promise.all([
+          prisma.businessTask.groupBy({
+            by: ["projectId"],
+            where: { projectId: { in: projectIds }, status: "DONE" },
+            _count: { _all: true },
+          }),
+          prisma.businessTask.groupBy({
+            by: ["projectId"],
+            where: {
+              projectId: { in: projectIds },
+              status: { not: "DONE" },
+              dueDate: { lt: today },
+            },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], []];
+    const completedByProject = new Map(completedGroups.map((row) => [row.projectId, row._count._all]));
+    const overdueByProject = new Map(overdueGroups.map((row) => [row.projectId, row._count._all]));
+
+    return NextResponse.json({
+      projects: projects.map(({ _count, ...project }) => ({
+        ...project,
+        taskCount: _count.tasks,
+        completedTaskCount: completedByProject.get(project.id) ?? 0,
+        overdueTaskCount: overdueByProject.get(project.id) ?? 0,
+        hasMoreTasks: _count.tasks > project.tasks.length,
+      })),
+      pagination: {
+        hasMore: hasMoreProjects,
+        nextCursor: hasMoreProjects ? projects[projects.length - 1]?.id ?? null : null,
+      },
+    });
   } catch {
     return NextResponse.json(
       { error: "Unable to retrieve projects." },

@@ -1,7 +1,6 @@
 ﻿import { NextResponse } from "next/server";
 import {
   FinanceCategoryType,
-  FinanceTransactionType,
   Prisma,
 } from "@prisma/client";
 import { z } from "zod";
@@ -9,6 +8,7 @@ import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
 import { withFinanceWriteScope } from "@/lib/finance-write";
+import { getBudgetActuals } from "@/lib/finance-budget-actuals";
 
 const amountSchema = z
   .string()
@@ -66,43 +66,25 @@ export async function GET(req: Request) {
       },
     });
 
-    const results = await Promise.all(
-      budgets.map(async (budget) => {
-        const actual = await prisma.financeTransaction.aggregate({
-          where: {
-            ownerId: scope.ownerId,
-            workspaceId: scope.workspaceId,
-            type: FinanceTransactionType.EXPENSE,
-            currency: budget.currency,
-            occurredAt: {
-              gte: budget.startDate,
-              lt: new Date(
-                Date.UTC(
-                  budget.endDate.getUTCFullYear(),
-                  budget.endDate.getUTCMonth(),
-                  budget.endDate.getUTCDate() + 1
-                )
-              ),
-            },
-            ...(budget.categoryId ? { categoryId: budget.categoryId } : {}),
-          },
-          _sum: { amount: true },
-        });
+    const actuals = await getBudgetActuals({
+      budgetIds: budgets.map((budget) => budget.id),
+      ownerId: scope.ownerId,
+      workspaceId: scope.workspaceId,
+    });
+    const results = budgets.map((budget) => {
+      const spent = actuals.get(budget.id) ?? new Prisma.Decimal(0);
+      const remaining = new Prisma.Decimal(budget.amount).minus(spent);
+      const percentage = spent.dividedBy(budget.amount).times(100);
 
-        const spent = actual._sum.amount ?? new Prisma.Decimal(0);
-        const remaining = new Prisma.Decimal(budget.amount).minus(spent);
-        const percentage = spent.dividedBy(budget.amount).times(100);
-
-        return {
-          ...budget,
-          amount: budget.amount.toFixed(2),
-          spent: spent.toFixed(2),
-          remaining: remaining.toFixed(2),
-          utilizationPercentage: percentage.toDecimalPlaces(2).toFixed(2),
-          isOverBudget: spent.greaterThan(budget.amount),
-        };
-      })
-    );
+      return {
+        ...budget,
+        amount: budget.amount.toFixed(2),
+        spent: spent.toFixed(2),
+        remaining: remaining.toFixed(2),
+        utilizationPercentage: percentage.toDecimalPlaces(2).toFixed(2),
+        isOverBudget: spent.greaterThan(budget.amount),
+      };
+    });
 
     return NextResponse.json({ budgets: results });
   } catch {
